@@ -1,0 +1,72 @@
+name: Test default output latency
+on:
+  push:
+    branches: [checks/sound-output]
+permissions:
+  contents: read
+jobs:
+  feedback:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/PlatformServices
+            packages/PlatformMac
+            packages/PeerInfoUI/Sources/PeerInfoUI
+      - name: Check host and parse the music player integration
+        run: |
+          uname -sm
+          swift --version
+          git rev-parse HEAD
+          swiftc -frontend -parse packages/PeerInfoUI/Sources/PeerInfoUI/ProfileGiftMusic.swift
+      - name: Exercise WindowsFeedback and PlatformSounds using only portable files
+        if: runner.os == 'Linux'
+        run: |
+          pkg="$RUNNER_TEMP/Feedback"
+          mkdir -p "$pkg/Sources/PlatformServices" "$pkg/Sources/PlatformWindows" "$pkg/Tests/PlatformWindowsTests"
+          cp packages/PlatformServices/Sources/PlatformServices/PlatformFeedback.swift "$pkg/Sources/PlatformServices/"
+          cp packages/PlatformServices/Sources/PlatformWindows/WindowsFeedback.swift "$pkg/Sources/PlatformWindows/"
+          cp packages/PlatformServices/Tests/PlatformWindowsTests/WindowsFeedbackTests.swift "$pkg/Tests/PlatformWindowsTests/"
+          cat > "$pkg/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.5
+          import PackageDescription
+          let package = Package(name: "Feedback", targets: [
+              .target(name: "PlatformServices"),
+              .target(name: "PlatformWindows", dependencies: ["PlatformServices"]),
+              .testTarget(name: "PlatformWindowsTests", dependencies: ["PlatformServices", "PlatformWindows"])
+          ])
+          SWIFT
+          swift test --package-path "$pkg"
+          swift test --package-path "$pkg" -c release
+      - name: Check platform services, including headless and Windows feedback
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          swift test --package-path packages/PlatformServices --filter 'PlatformRegistryTests|WindowsFeedbackTests'
+      - name: Build the PlatformMac target and test the output calculation and default device query
+        if: always() && runner.os == 'macOS'
+        run: |
+          pkg="$RUNNER_TEMP/Audio"
+          mkdir -p "$pkg/Sources" "$pkg/Tests/PlatformMacTests"
+          cp -R packages/PlatformMac/Sources/PlatformMac "$pkg/Sources/"
+          cp -R packages/PlatformServices/Sources/PlatformServices "$pkg/Sources/"
+          cp packages/PlatformMac/Tests/PlatformMacTests/MacOutputLatencyTests.swift "$pkg/Tests/PlatformMacTests/"
+          cat > "$pkg/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.5
+          import PackageDescription
+          let package = Package(name: "Audio", platforms: [.macOS(.v10_13)], targets: [
+              .target(name: "PlatformServices"),
+              .target(name: "PlatformMac", dependencies: ["PlatformServices"]),
+              .testTarget(name: "PlatformMacTests", dependencies: ["PlatformMac"])
+          ])
+          SWIFT
+          swift test --package-path "$pkg"
+          swift test --package-path "$pkg" -c release
