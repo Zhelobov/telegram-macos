@@ -9,6 +9,7 @@ import Postbox
 import RangeSet
 import IOKit.pwr_mgt
 import LoomCore
+import LoomGeometry
 import MediaPlayerCore
 import TelegramMedia
 import TelegramTheme
@@ -617,8 +618,8 @@ public final class SVideoController: NSObject {
     public func toggleFullScreen() {
         guard let screen = Platform.current.screens.main else { return }
         if let window = fullScreenWindow, let state = fullScreenRestoreState {
-            let layout = GalleryVideoLayout.restoring(video: state.rect, screen: screen.frame, topInset: screen.safeAreaInsets.top)
-            window.setFrame(layout.frame, display: true, animate: true)
+            let layout = GalleryVideoLayout.restoring(video: LoomRect(state.rect), screen: LoomRect(screen.frame), topInset: screen.safeAreaInsets.top)
+            window.setFrame(layout.frame.cgRect, display: true, animate: true)
             window.orderOut(nil)
             view.frame = state.rect
             state.view.addSubview(view)
@@ -632,10 +633,10 @@ public final class SVideoController: NSObject {
             fullScreenWindow = nil
             fullScreenRestoreState = nil
         } else {
-            let layout = GalleryVideoLayout.entering(video: view.frame, screenHeight: screen.frame.height)
+            let layout = GalleryVideoLayout.entering(video: LoomRect(view.frame), screenHeight: screen.frame.height)
             mediaPlayer.setVideoLayerGravity(layout.gravity)
             fullScreenRestoreState = (rect: view.frame, view: view.superview!)
-            let fsWindow = Window(contentRect: layout.frame, styleMask: [.fullSizeContentView, .borderless], backing: .buffered, defer: true, screen: screen.nativeScreen)
+            let fsWindow = Window(contentRect: layout.frame.cgRect, styleMask: [.fullSizeContentView, .borderless], backing: .buffered, defer: true, screen: screen.nativeScreen)
             fullScreenWindow = fsWindow
             setHandlersOn(window: fsWindow)
             fsWindow.set(escape: { [weak self] _ in

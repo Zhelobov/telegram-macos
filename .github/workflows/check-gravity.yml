@@ -23,8 +23,18 @@ jobs:
           sparse-checkout: |
             packages/GalleryUI
             packages/MediaPlayerCore
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          repository: TelegramMessenger/Loom
+          path: engine
+          ref: 7dbdc74c726fe1daf9dc82c00cfe8d0dced917b4
+          persist-credentials: false
+          sparse-checkout: |
+            Sources/LoomGeometry
       - name: Parse all edited Swift and prepare the two portable sources
         run: |
+          test "$(git -C engine rev-parse HEAD)" = "$(git rev-parse HEAD:packages/Loom)"
+          swift package --package-path packages/GalleryUI dump-package > "$RUNNER_TEMP/package.json"
           uname -sm
           swift --version
           for file in "$GALLERY"/{ChunkedNativeMediaPlayer,HLSVideoNativeContentView,MGalleryPhotoItem,NativeMediaPlayer,SVideoController,UniversalVideoContentVideoQuality,GalleryVideoLayout}.swift "$CORE"/{MediaPlayerView,VideoGravity}.swift packages/MediaPlayerCore/Tests/MediaPlayerCoreTests/MediaPlayerSurfaceTests.swift packages/GalleryUI/Tests/GalleryUITests/GalleryVideoLayoutTests.swift; do
@@ -33,6 +43,7 @@ jobs:
           done
           pkg="$RUNNER_TEMP/GravityCheck"
           mkdir -p "$pkg/Sources/MediaPlayerCore" "$pkg/Sources/GalleryUI" "$pkg/Tests/GalleryUITests"
+          cp -R engine/Sources/LoomGeometry "$pkg/Sources/"
           cp "$CORE/VideoGravity.swift" "$pkg/Sources/MediaPlayerCore"
           cp "$GALLERY/GalleryVideoLayout.swift" "$pkg/Sources/GalleryUI"
           cp packages/GalleryUI/Tests/GalleryUITests/GalleryVideoLayoutTests.swift "$pkg/Tests/GalleryUITests"
@@ -40,9 +51,10 @@ jobs:
           // swift-tools-version: 5.9
           import PackageDescription
           let package = Package(name: "GravityCheck", platforms: [.macOS(.v10_13)], targets: [
+              .target(name: "LoomGeometry"),
               .target(name: "MediaPlayerCore"),
-              .target(name: "GalleryUI", dependencies: ["MediaPlayerCore"]),
-              .testTarget(name: "GalleryUITests", dependencies: ["GalleryUI", "MediaPlayerCore"])
+              .target(name: "GalleryUI", dependencies: ["MediaPlayerCore", "LoomGeometry"]),
+              .testTarget(name: "GalleryUITests", dependencies: ["GalleryUI", "MediaPlayerCore", "LoomGeometry"])
           ])
           SWIFT
       - name: Run the layout tests in release and debug
@@ -64,6 +76,7 @@ jobs:
           cat > "$pkg/Tests/GalleryUITests/NativeTests.swift" <<'SWIFT'
           import AVFoundation
           import AppKit
+          import LoomGeometry
           import XCTest
           @testable import MediaPlayerCore
           @testable import GalleryUI
@@ -83,10 +96,10 @@ jobs:
                       let rect = NSMakeRect(x, y, CGFloat(i % 163) * 9.5, CGFloat(i % 113) * 7.25)
                       let screen = NSMakeRect(CGFloat(i % 3 - 1) * 1920, CGFloat(i % 7 - 3) * 1080, 1920, 1080)
                       let top = CGFloat(i % 47)
-                      let enter = GalleryVideoLayout.entering(video: rect, screenHeight: screen.height)
-                      let leave = GalleryVideoLayout.restoring(video: rect, screen: screen, topInset: top)
-                      XCTAssertEqual(enter.frame, NSMakeRect(rect.minX, screen.height - rect.maxY, rect.width, rect.height))
-                      XCTAssertEqual(leave.frame, NSMakeRect(screen.minX + rect.minX, screen.minY + screen.height - rect.maxY - top, rect.width, rect.height))
+                      let enter = GalleryVideoLayout.entering(video: LoomRect(rect), screenHeight: screen.height)
+                      let leave = GalleryVideoLayout.restoring(video: LoomRect(rect), screen: LoomRect(screen), topInset: top)
+                      XCTAssertEqual(enter.frame.cgRect, NSMakeRect(rect.minX, screen.height - rect.maxY, rect.width, rect.height))
+                      XCTAssertEqual(leave.frame.cgRect, NSMakeRect(screen.minX + rect.minX, screen.minY + screen.height - rect.maxY - top, rect.width, rect.height))
                       XCTAssertEqual(enter.gravity.layerGravity, .resizeAspect)
                       XCTAssertEqual(leave.gravity.layerGravity, .resizeAspectFill)
                   }
