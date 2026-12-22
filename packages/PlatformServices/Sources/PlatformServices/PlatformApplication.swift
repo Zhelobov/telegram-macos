@@ -141,6 +141,34 @@ public enum PlatformScrollPhase: Equatable, Sendable {
 public enum PlatformEventKind: Hashable {
     case mouseDown, mouseDragged, mouseUp, rightMouseDown, rightMouseDragged, rightMouseUp, otherMouseDown, otherMouseDragged, otherMouseUp
     case mouseMoved, mouseEntered, mouseExited, pressure, scroll, swipe, magnify, rotate, keyDown, keyUp, modifiersChanged, other
+
+    public var monitorMask: UInt64 {
+        let type: UInt64
+        switch self {
+        case .mouseDown: type = 1
+        case .mouseUp: type = 2
+        case .rightMouseDown: type = 3
+        case .rightMouseUp: type = 4
+        case .mouseMoved: type = 5
+        case .mouseDragged: type = 6
+        case .rightMouseDragged: type = 7
+        case .mouseEntered: type = 8
+        case .mouseExited: type = 9
+        case .keyDown: type = 10
+        case .keyUp: type = 11
+        case .modifiersChanged: type = 12
+        case .rotate: type = 18
+        case .scroll: type = 22
+        case .otherMouseDown: type = 25
+        case .otherMouseUp: type = 26
+        case .otherMouseDragged: type = 27
+        case .magnify: type = 30
+        case .swipe: type = 31
+        case .pressure: type = 34
+        case .other: return 0
+        }
+        return 1 << type
+    }
 }
 
 public protocol PlatformInputEvent: AnyObject {

@@ -1,0 +1,187 @@
+name: Check chat header layout
+on:
+  push:
+    branches: [checks/chat-header-hosts]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 31
+    env:
+      PKG: packages/ChatHeaderPanels
+      MACPKG: packages/PlatformMac
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/ChatHeaderPanels
+            packages/PlatformServices
+            packages/PlatformMac
+            packages/PlatformIsolation
+            packages/Strings
+            packages/LoomAppKit
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          repository: TelegramMessenger/Loom
+          path: packages/Loom
+          ref: 628e35038ac89f21634fdb84883bb9fb4321e9b9
+          persist-credentials: false
+      - name: Parse all changes and prepare the portable targets
+        run: |
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$(git rev-parse HEAD:packages/Loom)"
+          uname -sm
+          swift --version
+          for file in packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderBubblesView.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderDocument.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderDocumentLayout.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift packages/ChatHeaderPanels/Sources/HeaderStackFacts/HeaderDocumentRegions.swift packages/ChatHeaderPanels/Tests/HeaderStackFactsTests/HeaderDocumentRegionsTests.swift packages/PlatformServices/Sources/PlatformServices/PlatformApplication.swift packages/PlatformServices/Sources/PlatformLinux/PortalInput.swift packages/PlatformServices/Tests/PlatformLinuxTests/LinuxInputTests.swift packages/ChatHeaderPanels/Package.swift packages/LoomAppKit/Sources/LoomAppKit/PlatformEvents.swift; do swiftc -frontend -parse "$file"; done
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            if [[ -d /Applications/Xcode_26.2.app ]]; then
+              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              swift --version
+            fi
+            swift package --package-path "$PKG" dump-package > "$RUNNER_TEMP/full.json"
+            cp -R "$PKG" "packages/PortableHeaderTests"
+            PKG="packages/PortableHeaderTests"
+            sed -i '' 's/#if os(macOS)/#if os(Linux)/' "$PKG/Package.swift"
+            echo "PKG=$PKG" >> "$GITHUB_ENV"
+          fi
+      - name: Verify header geometry on the portable targets
+        run: |
+          swift test --package-path "$PKG" -j 4 -c debug
+          swift test --package-path "$PKG" -j 4 -c release
+      - name: Verify the event filter and existing Linux input behavior
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then swift build --package-path packages/PlatformServices --product PlatformServices; exit 0; fi
+          for mode in debug release; do
+            swift test --package-path packages/PlatformServices -c "$mode" --filter LinuxInputTests
+          done
+      - name: Check negative controls against the new tests
+        if: runner.os == 'Linux'
+        run: |
+          sed -i 's/height: Double(rect.size.height)/height: Double(abs(rect.size.height))/;s/dx: -frame.minX/dx: frame.minX/' "$PKG/Sources/HeaderStackFacts/HeaderDocumentRegions.swift"
+          if swift test --package-path "$PKG" --filter HeaderDocumentRegionsTests > "$RUNNER_TEMP/broken" 2>&1; then exit 1; fi
+          grep -E '2 tests, with [1-9].*failures' "$RUNNER_TEMP/broken"
+          sed -i 's/case .mouseDragged: type = 6/case .mouseDragged: type = 7/' packages/PlatformServices/Sources/PlatformServices/PlatformApplication.swift
+          if swift test --package-path packages/PlatformServices --filter testPrimaryDragMonitor > "$RUNNER_TEMP/wrongmask" 2>&1; then exit 1; fi
+          grep -E 'testPrimaryDragMonitor.*(failed|XCTAssert)' "$RUNNER_TEMP/wrongmask"
+      - name: Compare event masks with the AppKit event types
+        if: runner.os == 'macOS'
+        run: |
+          cd packages/PlatformServices
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import AppKit
+          import PlatformServices
+          let pairs: [(PlatformEventKind, NSEvent.EventTypeMask)] = [
+              (.mouseDown, .leftMouseDown), (.mouseDragged, .leftMouseDragged), (.mouseUp, .leftMouseUp),
+              (.rightMouseDown, .rightMouseDown), (.rightMouseDragged, .rightMouseDragged), (.rightMouseUp, .rightMouseUp),
+              (.otherMouseDown, .otherMouseDown), (.otherMouseDragged, .otherMouseDragged), (.otherMouseUp, .otherMouseUp),
+              (.mouseMoved, .mouseMoved), (.mouseEntered, .mouseEntered), (.mouseExited, .mouseExited), (.pressure, .pressure),
+              (.rotate, .rotate), (.magnify, .magnify), (.scroll, .scrollWheel), (.swipe, .swipe), (.keyDown, .keyDown), (.keyUp, .keyUp), (.modifiersChanged, .flagsChanged)
+          ]
+          for (kind, mask) in pairs {
+              precondition(kind.monitorMask == UInt64(mask.rawValue))
+          }
+          precondition(PlatformEventKind.other.monitorMask == 0)
+          print("Matched", pairs.count, "AppKit input masks")
+          SWIFT
+          bin=$(swift build --show-bin-path)
+          swiftc -I "$bin/Modules" -L "$bin" -lPlatformServices -Xlinker -rpath -Xlinker "$bin" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/masks"
+          "$RUNNER_TEMP/masks"
+      - name: Check document layout and native hosts with the pinned Loom
+        if: always() && runner.os == 'macOS'
+        run: |
+          cd packages
+          mkdir -p HeaderBindings/Sources/ChatHeaderPanels HeaderBindings/Tests/ChatHeaderPanelsTests
+          cp -R ChatHeaderPanels/Sources/HeaderStackFacts HeaderBindings/Sources
+          cp ChatHeaderPanels/Tests/ChatHeaderPanelsTests/ChatHeaderDocumentStackTests.swift HeaderBindings/Tests/ChatHeaderPanelsTests/
+          cat > HeaderBindings/Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "HeaderBindings", platforms: [.macOS(.v10_13)], dependencies: [
+              .package(path: "../Loom"), .package(path: "../PlatformMac"), .package(path: "../PlatformServices")
+          ], targets: [
+              .target(name: "HeaderStackFacts", dependencies: [.product(name: "LoomGeometry", package: "Loom")]),
+              .target(name: "ChatHeaderPanels", dependencies: [
+                  "HeaderStackFacts", .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"),
+                  .product(name: "PlatformMac", package: "PlatformMac"), .product(name: "PlatformServices", package: "PlatformServices")
+              ]),
+              .testTarget(name: "ChatHeaderPanelsTests", dependencies: ["ChatHeaderPanels", "HeaderStackFacts", .product(name: "LoomUI", package: "Loom")])
+          ])
+          SWIFT
+          python3 - <<'PY'
+          from pathlib import Path
+          hdr = Path('ChatHeaderPanels/Sources/ChatHeaderPanels')
+          dest = Path('HeaderBindings/Sources/ChatHeaderPanels')
+          def portion(text, start, end):
+              return text[text.index(start):text.index(end, text.index(start))]
+          layout = (hdr/'ChatHeaderDocumentLayout.swift').read_text().split('final class ChatHeaderDocumentParts')[0]
+          motion = portion((hdr/'ChatHeaderLoomPanels.swift').read_text(), 'struct ChatHeaderLoomMotion:', '    init(_ transition:') + '}\n'
+          border = portion(Path('Strings/Sources/Colors/Colors.swift').read_text(), '    static var borderSize:', '\n}')
+          (dest/'Layout.swift').write_text(layout + motion + '\nextension CGFloat {\n' + border + '\n}\n')
+          events=portion(Path('LoomAppKit/Sources/LoomAppKit/PlatformEvents.swift').read_text(),'public extension LoomView {','    func onAccessibility(')
+          (dest/'Events.swift').write_text('import AppKit\nimport LoomUI\n' + events + '}\n')
+          PY
+          cat > HeaderBindings/Sources/ChatHeaderPanels/Bindings.swift <<'SWIFT'
+          import Foundation
+          import PlatformServices
+          import PlatformMac
+          import LoomUI
+          import LoomCore
+
+          func verifyTypes(_ view: LoomView, _ anchor: LoomPresentationHost?, _ id: String?, _ slot: LoomViewSlot?, _ host: LoomHost?) -> PlatformHost {
+              view.identifier = id.map { .init(rawValue: $0) }
+              view.invalidateHostLayout()
+              if let slot { view.addSubview(slot.view, positioned: .above, relativeTo: nil) }
+              if let host { _ = InteractionContentAnchor(host: host) }
+              if let window = view.hostWindow {
+                  let point = view.point(window.pointerLocation, fromHost: nil)
+                  _ = view.point(point, toHost: nil)
+                  let mask = PlatformEventKind.mouseDragged.monitorMask | PlatformEventKind.mouseUp.monitorMask
+                  _ = Platform.current.input.monitorLocal(mask: mask) { [weak window] event in
+                      if event.hostWindow === window { _ = view.point(event.locationInWindow, fromHost: nil) }
+                      return event
+                  }
+              }
+              return anchor ?? view
+          }
+          SWIFT
+          cat > HeaderBindings/Tests/ChatHeaderPanelsTests/ParityTests.swift <<'SWIFT'
+          import XCTest
+          import AppKit
+          import LoomUI
+          import HeaderStackFacts
+          @testable import ChatHeaderPanels
+
+          final class ParityTests: XCTestCase {
+              func testHitRegionsAndDocumentCoordinates() {
+                  let slot = ChatHeaderDocumentSlot(key: "p", kind: "pinned", height: 40)
+                  for i in 0..<10000 {
+                      let frame = NSRect(x: CGFloat(i%31-15), y: CGFloat(i%139-35), width: 400, height: 62)
+                      let viewport: NSRect? = i%7 == 0 ? nil : NSRect(x: CGFloat(i%400), y: CGFloat(i%121), width: CGFloat(i%502), height: CGFloat(i%201))
+                      let visible = viewport?.offsetBy(dx: -frame.minX, dy: -frame.minY)
+                      let bar = NSRect(origin: .zero, size: frame.size)
+                      XCTAssertEqual(HeaderDocumentRegions.visibleBar(in: frame, viewport: viewport), visible.map { bar.intersection($0) } ?? bar)
+                      let rect = NSRect(x: CGFloat(i%52), y: CGFloat(i%70), width: 360, height: CGFloat(i%65-2))
+                      let stack = ChatHeaderDocumentStack([slot], frame: rect, relativeTo: frame.origin, animated: true)
+                      XCTAssertEqual(stack.frame, rect.size.height > 0 ? rect.offsetBy(dx: -frame.minX, dy: -frame.minY) : nil)
+                      var regions = HeaderDocumentRegions()
+                      regions.bar = [bar, rect]
+                      regions.stack = stack.frame
+                      regions.inline = i%2 == 0 ? nil : rect
+                      regions.selection = i%3 == 0 ? bar : nil
+                      let rects = [bar, rect] + [regions.inline, regions.stack, regions.selection].compactMap { $0 }
+                      let clipped = visible.map { local in rects.map { $0.intersection(local) } } ?? rects
+                      XCTAssertEqual(regions.rects(in: frame, viewport: viewport), clipped)
+                  }
+              }
+          }
+          SWIFT
+          swift test --package-path HeaderBindings -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types -j 4 > "$RUNNER_TEMP/headers.log" 2>&1 || { grep -E 'error:|failed' "$RUNNER_TEMP/headers.log" | head -40; tail -25 "$RUNNER_TEMP/headers.log"; exit 1; }
+          tail -32 "$RUNNER_TEMP/headers.log"

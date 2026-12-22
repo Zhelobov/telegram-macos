@@ -3,6 +3,10 @@ import PlatformServices
 import Strings
 
 public extension LoomView {
+    func invalidateHostLayout() {
+        ((nextResponder as? LoomHost)?.appKitView ?? superview)?.needsLayout = true
+    }
+
     func onAccessibility(press: @escaping () -> Bool, showMenu: @escaping () -> Bool) {
         hostAccessibilityActions = [
             #selector(NSAccessibilityProtocol.accessibilityPerformPress): press,

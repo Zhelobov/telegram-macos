@@ -1,4 +1,5 @@
-import Cocoa
+import Foundation
+import HeaderStackFacts
 import ChatCore
 import InputDataUI
 import LoomCore
@@ -8,19 +9,19 @@ import SwiftSignalKit
 import TelegramTheme
 import PlatformServices; import FoundationUtils
 
-public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
+public final class ChatHeaderDocumentView: LoomRuntimeDelegate {
     static let barKeys: Set<String> = ["back", "cluster", "title"]
     static let retireDelay: Double = 0.3
 
     public let screen: LoomEmbeddedScreen
     var view: LoomView { screen.view }
-    var frame: NSRect { pendingFrame?.frame ?? view.frame }
+    var frame: CGRect { pendingFrame?.frame ?? view.frame }
     private let documentImages: ChatHeaderDocumentImages
     private let parts = ChatHeaderDocumentParts()
     private var retiringParts: Set<String> = []
     private var partImages: [String: LoomImageSource] = [:]
     private var records: [String: Value] = [:]
-    private var regions = ChatHeaderDocumentRegions()
+    private var regions = HeaderDocumentRegions()
     private var lastPill: LoomRecord?
     private var lastBarInput: (bar: LoomRecord, height: CGFloat, background: Value, chatTheme: Bool)?
     private var result: LoomRecord?
@@ -51,16 +52,17 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
     private var endTrackedPress: (() -> Void)?
     private var selection: Value = .null
     private let selectionDisposable = MetaDisposable()
+    private var skinObserver: NSObjectProtocol?
 
     public internal(set) var popupPlacement: ChatHeaderPopupPlacement?
     var onBarAction: ((LoomChatHeaderAction) -> Void)?
     var onWindowChange: ((LoomWindowChange) -> Void)?
 
-    init?(_ chatInteraction: ChatInteraction, environment: LoomUIEnvironment?, size: NSSize) {
+    init?(_ chatInteraction: ChatInteraction, environment: LoomUIEnvironment?, size: CGSize) {
         guard let environment = environment ?? ChatHeaderLoomPanels.environment(chatInteraction) else { return nil }
         let images = ChatHeaderDocumentImages(fallback: (chatInteraction.interactionContext as? LoomUIContextProviding)?.loomImages)
         weak var owner: ChatHeaderDocumentView?
-        let frame = NSRect(origin: .zero, size: size)
+        let frame = CGRect(origin: .zero, size: size)
         guard let screen = LoomEmbeddedScreen(
             .bundled(id: "chat.header.stack", bundle: ChatCoreBundle.bundle),
             environment: environment,
@@ -75,10 +77,9 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
         self.customTitle = chatInteraction.mode.customChatContents != nil
         self.screen = screen
         self.documentImages = images
-        super.init()
         owner = self
         images.document = self
-        view.identifier = screen.source.id.map(NSUserInterfaceItemIdentifier.init(rawValue:))
+        view.identifier = screen.source.id.map { .init(rawValue: $0) }
         view.layer?.masksToBounds = false
         view.hitTestRegions = []
         screen.onEvent = { [weak self, weak chatInteraction] name, arguments in
@@ -125,7 +126,9 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
             screen.view.runtime.set("symbols", .list(ChatHeaderPanelsHooks.shared.scrambleSymbols.map(Value.string)))
         }
         if stripMetrics != .record(LoomRecord()) { screen.view.runtime.set("stripMetrics", stripMetrics) }
-        NotificationCenter.default.addObserver(self, selector: #selector(skinChanged), name: LoomSkinHost.changed, object: nil)
+        skinObserver = NotificationCenter.default.addObserver(forName: LoomSkinHost.changed, object: nil, queue: nil) { [weak self] _ in
+            self?.skinChanged()
+        }
         selectionDisposable.set((chatInteraction.presentationUpdates |> map { Self.selectionValue($0.value) } |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, value != self.selection else { return }
             self.selection = value
@@ -149,7 +152,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
         updateHitTestRegions()
     }
 
-    @objc private func skinChanged() {
+    private func skinChanged() {
         let next = LoomSkinHost.chatMetrics(for: "chat.header.stack")
         guard next != stripMetrics else { return }
         stripMetrics = next
@@ -243,7 +246,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
     private var batchDepth = 0
     private var batchFlush = false
     private var batchId = 0
-    private var pendingFrame: (frame: NSRect, transition: ContainedViewLayoutTransition)?
+    private var pendingFrame: (frame: CGRect, transition: ContainedViewLayoutTransition)?
 
     func batch(_ body: () -> Void) {
         batchDepth += 1
@@ -288,7 +291,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
         return view.bounds.size != size
     }
 
-    func updateFrame(_ frame: NSRect, transition: ContainedViewLayoutTransition) {
+    func updateFrame(_ frame: CGRect, transition: ContainedViewLayoutTransition) {
         pendingFrame = (frame, transition)
         if batchDepth == 0, applyFrame() {
             refreshAnchors()
@@ -382,13 +385,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
     }
 
     private func updateHitTestRegions() {
-        let rects = regions.rects
-        if let viewport = popupPlacement?.viewport() {
-            let local = viewport.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            view.hitTestRegions = rects.map { $0.intersection(local) }
-        } else {
-            view.hitTestRegions = rects
-        }
+        view.hitTestRegions = regions.rects(in: frame, viewport: popupPlacement?.viewport())
     }
 
     func update(bar: LoomRecord, height: CGFloat, pill: LoomRecord, presentation: TelegramPresentationTheme, transition: ContainedViewLayoutTransition) {
@@ -452,7 +449,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
         screen.presentationOverride = presentation === theme ? nil : presentation
     }
 
-    public func anchor(for id: String, slot: String = "action") -> NSView? {
+    public func anchor(for id: String, slot: String = "action") -> LoomPresentationHost? {
         anchors.anchor(for: id, slot: slot, in: view)
     }
 
@@ -472,8 +469,8 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
     }
 
     private func pointerElementId(key: String) -> String? {
-        guard let window = view.window else { return nil }
-        let point = screen.view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard let window = view.hostWindow else { return nil }
+        let point = screen.view.point(window.pointerLocation, fromHost: nil)
         guard screen.view.bounds.contains(point) else { return nil }
         let prefix = key + "|"
         return screen.view.deepestElement(at: point, where: { $0.style.id.hasPrefix(prefix) })?.style.id
@@ -483,16 +480,16 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
         guard arguments.count == 4, let id = arguments[0].asString, let phase = arguments[1].asString,
               let dx = arguments[2].asFiniteDouble, let dy = arguments[3].asFiniteDouble,
               let element = screen.view.element(id: id) else { return }
-        let transform = phase == "release" ? nil : LoomView.glassPressTransform(size: element.frame.size, stretch: NSPoint(x: dx, y: dy))
+        let transform = phase == "release" ? nil : LoomView.glassPressTransform(size: element.frame.size, stretch: CGPoint(x: dx, y: dy))
         screen.view.pressGlass(id: id, transform: transform, motion: phase == "release" ? .liftOff : phase == "lift" ? .liftOn : .immediate)
     }
 
     private func trackPress(_ arguments: [Value]) {
         guard arguments.count == 3, let kind = arguments[0].asString, let id = arguments[1].asString else { return }
         stopTrackingPress(notify: false)
-        guard arguments[2].isTruthy, let window = view.window, let down = Platform.current.input.nativeEvent,
-              down.window === window, down.type == .leftMouseDown else { return }
-        let start = screen.view.convert(down.locationInWindow, from: nil)
+        guard arguments[2].isTruthy, let window = view.hostWindow, let down = Platform.current.input.currentEvent,
+              down.hostWindow === window, down.kind == .mouseDown else { return }
+        let start = screen.view.point(down.locationInWindow, fromHost: nil)
         endTrackedPress = { [weak self] in
             if kind == "call" {
                 self?.screen.handle("groupCallPressed", [.string(id), false])
@@ -500,12 +497,13 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
                 self?.screen.handle("headerPress", [.string(id), .string(kind), false])
             }
         }
-        pressMonitor = Platform.current.input.monitorLocal(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self, weak window] event in
+        let mask = PlatformEventKind.mouseDragged.monitorMask | PlatformEventKind.mouseUp.monitorMask
+        pressMonitor = Platform.current.input.monitorLocal(mask: mask) { [weak self, weak window] event in
             guard let self else { return event }
-            if event.type == .leftMouseUp || self.view.window !== window {
+            if event.kind == .mouseUp || self.view.hostWindow !== window {
                 self.stopTrackingPress()
-            } else if event.window === window {
-                let point = self.screen.view.convert(event.locationInWindow, from: nil)
+            } else if event.hostWindow === window {
+                let point = self.screen.view.point(event.locationInWindow, fromHost: nil)
                 if kind == "call" {
                     let target = self.screen.view.deepestElement(at: point) {
                         $0.style.id == id + "open" || $0.style.id == id + "join" || $0.style.id == id + "timer"
@@ -528,6 +526,7 @@ public final class ChatHeaderDocumentView: NSObject, LoomRuntimeDelegate {
     }
 
     deinit {
+        if let skinObserver { NotificationCenter.default.removeObserver(skinObserver) }
         stopTrackingPress(notify: false)
         selectionDisposable.dispose()
     }
