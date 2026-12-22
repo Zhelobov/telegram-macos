@@ -24,23 +24,28 @@ jobs:
           sparse-checkout: |
             packages/ModelPreviewUI
             .github/mesh-check
-      - name: Fetch only the required modules from the pinned Loom commit
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          repository: TelegramMessenger/Loom
+          path: engine
+          ref: 7dbdc74c726fe1daf9dc82c00cfe8d0dced917b4
+          persist-credentials: false
+          sparse-checkout: |
+            Sources/LoomSIMD
+            Sources/LoomWireBytes
+            Sources/LoomModelPayload
+      - name: Verify the Loom pin and sources
         run: |
           uname -sm
           swift --version
           test "$(git rev-parse HEAD:packages/Loom)" = "$PIN"
-          git init -q "$RUNNER_TEMP/engine"
-          cd "$RUNNER_TEMP/engine"
-          git remote add origin https://github.com/TelegramMessenger/Loom.git
-          git sparse-checkout set Sources/LoomSIMD Sources/LoomWireBytes Sources/LoomModelPayload
-          git -c remote.origin.promisor=true -c remote.origin.partialclonefilter=blob:none fetch --depth=1 --no-tags --filter=blob:none origin "$PIN"
-          git checkout --detach "$PIN"
-          git rev-parse HEAD
+          test "$(git -C engine rev-parse HEAD)" = "$PIN"
+          test -s engine/Sources/LoomModelPayload/ModelPreviewPayload.swift
       - name: Build actual Swift modules and geometry tests
         run: |
           pkg="$RUNNER_TEMP/MeshCheck"
           mkdir -p "$pkg/Sources/ModelPreviewCore" "$pkg/Tests/ModelPreviewCoreTests"
-          for m in LoomSIMD LoomWireBytes LoomModelPayload; do cp -R "$RUNNER_TEMP/engine/Sources/$m" "$pkg/Sources/"; done
+          for m in LoomSIMD LoomWireBytes LoomModelPayload; do cp -R "engine/Sources/$m" "$pkg/Sources/"; done
           cp "$CORE/ModelPreviewPayload.swift" "$CORE/ModelPreviewGeometry.swift" "$pkg/Sources/ModelPreviewCore/"
           cp packages/ModelPreviewUI/Tests/ModelPreviewCoreTests/ModelPreviewGeometryTests.swift "$pkg/Tests/ModelPreviewCoreTests/"
           cat > "$pkg/Package.swift" <<'SWIFT'
@@ -61,7 +66,7 @@ jobs:
         run: |
           sw_vers
           pkg="$RUNNER_TEMP/MeshCheck"
-          git fetch --no-tags --filter=blob:none --depth=1 origin "$BASE"
+          git fetch --no-tags --depth=1 origin "$BASE"
           git show "$BASE:$CORE/ModelPreviewModel.swift" | sed -e 's/ModelPreviewStatistics/OldModelPreviewStatistics/g' -e 's/ModelPreviewModel/OldModelPreviewModel/g' > "$pkg/Sources/ModelPreviewCore/Reference.swift"
           cp "$CORE/ModelPreviewModel.swift" "$pkg/Sources/ModelPreviewCore/"
           cp .github/mesh-check/CompareWithAppleSIMD.swift "$pkg/Tests/ModelPreviewCoreTests/"
