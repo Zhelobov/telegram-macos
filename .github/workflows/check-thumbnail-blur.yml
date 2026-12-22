@@ -1,0 +1,171 @@
+name: Check portable thumbnail blur
+on:
+  push:
+    branches: [checks/video-thumbnail-blur]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 15
+    env:
+      PKG: packages/TelegramMediaImages
+      LOOM_PORTABLE: "1"
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+          sparse-checkout: |
+            packages/TelegramMediaImages
+      - name: Parse all edited files and prepare independent checks
+        run: |
+          uname -sm
+          swift --version
+          if [[ "$RUNNER_OS" == macOS ]]; then sw_vers; fi
+          swift package --package-path "$PKG" dump-package > "$RUNNER_TEMP/package.json"
+          for file in packages/TelegramMediaImages/Package.swift packages/TelegramMediaImages/Sources/TelegramMediaImages/VideoEditorThumbs.swift packages/TelegramMediaImages/Sources/TelegramMediaImages/ImageDrawing.swift packages/TelegramMediaImages/Sources/ImageBoxBlur/BoxBlur.swift packages/TelegramMediaImages/Tests/ImageBoxBlurTests/BoxBlurTests.swift packages/TelegramMediaImages/Tests/TelegramMediaImagesTests/BlurredImageTests.swift; do swiftc -frontend -parse "$file"; done
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess, os, shutil
+          pkg = Path('packages/TelegramMediaImages')
+          ref = '5059e54a820359d592185725b74e00a67db4659e'
+          temp = Path(os.environ["RUNNER_TEMP"])
+          def old(path):
+              return subprocess.check_output(['git', 'show', ref + ':' + path.as_posix()], text=True)
+          def section(s, start, end):
+              a=s.index(start)
+              return s[a:s.index(end, a)]
+          draw = pkg / 'Sources/TelegramMediaImages/ImageDrawing.swift'
+          thumb = pkg / 'Sources/TelegramMediaImages/VideoEditorThumbs.swift'
+          portable = pkg / 'Sources/ImageBoxBlur/BoxBlur.swift'
+          baseline = section(old(draw), 'func boxBlurPass(', 'public func prepareTextAttachments').replace('func boxBlurPass(', 'func original(')
+          (temp/'Legacy.swift').write_text(baseline)
+          broken = portable.read_text().replace('sum + divisor / 2', 'sum')
+          assert broken != portable.read_text()
+          mutant = temp/'Mutant'
+          shutil.copytree(pkg,mutant,ignore=shutil.ignore_patterns('.build'))
+          (mutant/'Sources/ImageBoxBlur/BoxBlur.swift').write_text(broken)
+          if os.environ['RUNNER_OS'] == 'macOS':
+              isolated = temp/'MacCheck'
+              src = isolated/'Sources/TelegramMediaImages'
+              tests = isolated/'Tests/TelegramMediaImagesTests'
+              src.mkdir(parents=True)
+              tests.mkdir(parents=True)
+              shutil.copytree(portable.parent, isolated/'Sources/ImageBoxBlur')
+              (isolated/'Package.swift').write_text('''// swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "MacCheck", platforms: [.macOS(.v10_13)], targets: [
+              .target(name: "ImageBoxBlur"),
+              .target(name: "TelegramMediaImages", dependencies: ["ImageBoxBlur"]),
+              .testTarget(name: "TelegramMediaImagesTests", dependencies: ["TelegramMediaImages"])
+          ])
+          ''')
+              (src/'Drawing.swift').write_text('import ImageBoxBlur\nimport CoreGraphics\nimport Foundation\nimport Accelerate\n'+section(draw.read_text(),'public func blurredImage(', 'public func prepareTextAttachments'))
+              def method(s):
+                  return section(s, 'private func videoEditorThumbnailImage(', 'private final class VideoEditorImageRequest')
+              (src/'Thumbnail.swift').write_text('import CoreMedia\nimport AVFoundation\n'+method(thumb.read_text())+'''
+          func actualThumbnail(_ image: CGImage, size: CGSize, blurred: Bool) -> CGImage? {
+              videoEditorThumbnailImage(image, size: size, blurred: blurred)
+          }
+          ''')
+              initial = (pkg/'Tests/TelegramMediaImagesTests/BlurredImageTests.swift').read_text()
+              (tests/'Tests.swift').write_text('import Accelerate\nimport Foundation\n'+initial+method(old(thumb))+'''
+          extension BlurredImageTests {
+              func testThumbnails() throws {
+                  var count = 0
+                  for (width, height) in [(1, 1), (2, 15), (7, 3), (40, 29), (128, 97), (703, 251)] {
+                      let image = makeImage(width: width, height: height, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                      for size in [CGSize(width: 11, height: 7), CGSize(width: 180, height: 136), CGSize(width: 85, height: 155), CGSize(width: width, height: height)] {
+                          for blur in [true, false] {
+                              let before = try XCTUnwrap(videoEditorThumbnailImage(image, size: size, blurred: blur))
+                              let after = try XCTUnwrap(actualThumbnail(image, size: size, blurred: blur))
+                              XCTAssertEqual(before.width, after.width)
+                              XCTAssertEqual(before.height, after.height)
+                              let a = try XCTUnwrap(decodedPixels(before))
+                              let b = try XCTUnwrap(decodedPixels(after))
+                              XCTAssertTrue(a == b, "Mismatch at \\(width)×\\(height), size \\(size), blurred \\(blur)")
+                              count += 1
+                          }
+                      }
+                  }
+                  print("Thumbnail comparisons", count)
+              }
+          }
+          ''')
+          PY
+      - name: Test the actual portable package in both configurations
+        run: |
+          swift test --package-path "$PKG" --jobs 3 -c debug
+          swift test --package-path "$PKG" --jobs 3 -c release
+      - name: Compare bytes and profile a 4096 by 4096 pass in separate processes
+        run: |
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import Foundation
+
+          let mode = CommandLine.arguments.last!
+          if mode == "compare" {
+              var count = 0
+              var total = 0
+              var seed: UInt64 = 31572
+              for height in [1, 2, 7, 14, 33, 75] {
+                  for width in [1, 2, 5, 15, 17, 64, 97] {
+                      for padding in [0, 1, 12] {
+                          let stride = width * 4 + padding
+                          var source = [UInt8]()
+                          for _ in 0 ..< stride * height {
+                              seed = seed &* 6364136223846793005 &+ 1
+                              source.append(UInt8(truncatingIfNeeded: seed >> 32))
+                          }
+                          for box in [1, 3, 5, 15, 71, 121] {
+                              var bytes = source
+                              for _ in 0 ..< 3 {
+                                  let before = original(bytes, width: width, height: height, rowBytes: stride, boxSize: box)
+                                  let after = boxBlurPass(bytes, width: width, height: height, rowBytes: stride, boxSize: box)!
+                                  precondition(before == after)
+                                  count += 1
+                                  total += before.count
+                                  bytes = after
+                              }
+                          }
+                      }
+                  }
+              }
+              print("Matching passes", count, "bytes", total)
+          } else {
+              let n = 4096
+              let row = n * 4
+              let pixels = (0 ..< row * n).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ $0 / 11) }
+              let start = DispatchTime.now()
+              let output = mode == "old" ? original(pixels, width: n, height: n, rowBytes: row, boxSize: 15) : boxBlurPass(pixels, width: n, height: n, rowBytes: row, boxSize: 15)!
+              let elapsed = DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds
+              print("Pass", mode, "ns", elapsed, "sum", output.reduce(0) { $0 + Int($1) })
+          }
+          SWIFT
+          swiftc -O -package-name TelegramMediaImages "$PKG/Sources/ImageBoxBlur/BoxBlur.swift" "$RUNNER_TEMP/Legacy.swift" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/compare"
+          "$RUNNER_TEMP/compare" compare
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sysflag=-l
+          else
+            sysflag=-v
+          fi
+          for mode in old new new old old new; do
+            /usr/bin/time "$sysflag" "$RUNNER_TEMP/compare" "$mode"
+          done
+      - name: Check existing macOS adapters and compare thumbnails with the original vImage path
+        if: runner.os == 'macOS'
+        run: |
+          swift test --package-path "$RUNNER_TEMP/MacCheck" --jobs 3 -c debug
+          swift test --package-path "$RUNNER_TEMP/MacCheck" --jobs 3 -c release
+      - name: Confirm truncation instead of rounding breaks the new test
+        if: runner.os == 'Linux'
+        run: |
+          if swift test --package-path "$RUNNER_TEMP/Mutant" --jobs 3 -c debug --filter BoxBlurTests.testRepeatedPassesMatchDirectConvolutionIncludingPadding > "$RUNNER_TEMP/mutation.txt" 2>&1; then
+            exit 1
+          fi
+          grep -m1 'XCTAssertEqual failed' "$RUNNER_TEMP/mutation.txt" | cut -c1-190
