@@ -2,6 +2,7 @@ import Foundation
 import HeaderStackFacts
 import ChatCore
 import InputDataUI
+import LoomAppKit
 import LoomCore
 import LoomTelegram
 import LoomUI

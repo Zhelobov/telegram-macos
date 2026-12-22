@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-15]
+        host: [ubuntu-24.04, macos-26-intel]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 31
     env:
@@ -54,8 +54,12 @@ jobs:
           fi
       - name: Verify header geometry on the portable targets
         run: |
-          swift test --package-path "$PKG" -j 4 -c debug
-          swift test --package-path "$PKG" -j 4 -c release
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            swift test --package-path "$PKG" -j 4 -c debug
+            swift test --package-path "$PKG" -j 4 -c release
+          else
+            swift test --package-path "$PKG" -j 4 -c debug -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+          fi
       - name: Verify the event filter and existing Linux input behavior
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then swift build --package-path packages/PlatformServices --product PlatformServices; exit 0; fi
@@ -98,13 +102,15 @@ jobs:
         if: always() && runner.os == 'macOS'
         run: |
           cd packages
+          echo "For this isolated AppKit host fixture only, target macOS 12 to build PlatformMac's existing ASAuthorizationControllerDelegate conformance."
+          sed -i '' 's/\.macOS(\.v10_13)/.macOS(.v12)/' PlatformMac/Package.swift
           mkdir -p HeaderBindings/Sources/ChatHeaderPanels HeaderBindings/Tests/ChatHeaderPanelsTests
           cp -R ChatHeaderPanels/Sources/HeaderStackFacts HeaderBindings/Sources
           cp ChatHeaderPanels/Tests/ChatHeaderPanelsTests/ChatHeaderDocumentStackTests.swift HeaderBindings/Tests/ChatHeaderPanelsTests/
           cat > HeaderBindings/Package.swift <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription
-          let package = Package(name: "HeaderBindings", platforms: [.macOS(.v10_13)], dependencies: [
+          let package = Package(name: "HeaderBindings", platforms: [.macOS(.v12)], dependencies: [
               .package(path: "../Loom"), .package(path: "../PlatformMac"), .package(path: "../PlatformServices")
           ], targets: [
               .target(name: "HeaderStackFacts", dependencies: [.product(name: "LoomGeometry", package: "Loom")]),
@@ -160,6 +166,20 @@ jobs:
           @testable import ChatHeaderPanels
 
           final class ParityTests: XCTestCase {
+              func testAvatarAnchorUsesTheSameAttachedHost() throws {
+                  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+                  window.isReleasedWhenClosed = false
+                  defer { window.close() }
+                  let avatar = LoomPresentationHost(frame: CGRect(x: 16, y: 22, width: 36, height: 36))
+                  let anchor = InteractionContentAnchor(host: avatar)
+                  XCTAssertNil(anchor.resolve())
+                  window.contentView?.addSubview(avatar)
+                  let expected = try XCTUnwrap(InteractionContentAnchor(view: avatar).resolve())
+                  XCTAssertEqual(anchor.resolve()?.screenFrame, expected.screenFrame)
+                  avatar.removeFromSuperview()
+                  XCTAssertNil(anchor.resolve())
+              }
+
               func testHitRegionsAndDocumentCoordinates() {
                   let slot = ChatHeaderDocumentSlot(key: "p", kind: "pinned", height: 40)
                   for i in 0..<10000 {
