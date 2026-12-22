@@ -62,12 +62,9 @@ jobs:
           sw_vers
           xcodebuild -version
           swift package --package-path "$pkg" describe
-      - name: Compile the release tests with the original Loom pin
-        timeout-minutes: 6
-        run: swift build --package-path "$RUNNER_TEMP/MeshCheck" --build-tests -c release --jobs 3
-      - name: Run the release geometry tests
-        timeout-minutes: 2
-        run: swift test --skip-build --package-path "$RUNNER_TEMP/MeshCheck" -c release
+      - name: Test release geometry at the original Loom pin
+        timeout-minutes: 7
+        run: swift test --package-path "$RUNNER_TEMP/MeshCheck" -c release --jobs 3
       - name: Compare Apple SIMD and the new implementation including SceneKit
         if: success() && runner.os == 'macOS'
         run: |
