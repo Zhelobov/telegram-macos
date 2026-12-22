@@ -1,0 +1,70 @@
+name: Check SceneEffects animation math
+on:
+  push:
+    branches: [checks/sceneeffects-math]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    env:
+      DIAMOND: packages/SceneEffects/Sources/InteractiveDiamond
+      BASE: 75769c6cb4be0be3018a6bc1a7d369b795ca1a62
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/SceneEffects
+            .github/scene-check
+      - name: Identify toolchain and source files
+        run: |
+          uname -sm
+          swift --version
+          git rev-parse HEAD
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --filter=blob:none --depth=1 origin "$BASE"
+          fi
+          git diff --stat "$BASE" HEAD -- packages/SceneEffects
+          git ls-files --stage "$DIAMOND" packages/SceneEffects/Tests/SceneEffectsTests/DiamondAnimationTests.swift
+          swiftc -frontend -parse "$DIAMOND"/*.swift
+          mkdir -p "$RUNNER_TEMP/SceneCheck/Sources/SceneEffects" "$RUNNER_TEMP/SceneCheck/Tests/SceneEffectsTests" "$RUNNER_TEMP/legacy"
+          for file in DiamondAnimation DiamondFrameTime InteractiveDiamondLayer InteractiveDiamondView; do
+            git show "$BASE:$DIAMOND/$file.swift" > "$RUNNER_TEMP/legacy/$file.swift"
+          done
+      - name: Confirm the old source needs the Apple module on Linux
+        if: runner.os == 'Linux'
+        run: |
+          if swiftc -typecheck "$RUNNER_TEMP/legacy/DiamondAnimation.swift" 2> "$RUNNER_TEMP/before.log"; then exit 1; fi
+          grep -i "no such module 'simd'" "$RUNNER_TEMP/before.log"
+      - name: Test the actual animation source and XCTest suite in isolation
+        run: |
+          pkg="$RUNNER_TEMP/SceneCheck"
+          cp "$DIAMOND/DiamondAnimation.swift" "$pkg/Sources/SceneEffects/"
+          cp packages/SceneEffects/Tests/SceneEffectsTests/DiamondAnimationTests.swift "$pkg/Tests/SceneEffectsTests/"
+          cat > "$pkg/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "SceneCheck", platforms: [.macOS(.v10_13)], targets: [
+              .target(name: "SceneEffects"),
+              .testTarget(name: "SceneEffectsTests", dependencies: ["SceneEffects"])
+          ])
+          SWIFT
+          swift test --package-path "$pkg"
+          swift test --package-path "$pkg" -c release
+      - name: Compare original and portable calculations on the same macOS host
+        if: always() && runner.os == 'macOS'
+        run: |
+          work="$RUNNER_TEMP/legacy"
+          python3 .github/scene-check/prepare.py "$work"
+          swiftc -O -D LEGACY "$work/Types.swift" "$work/DiamondAnimation.swift" "$work/DiamondFrameTime.swift" .github/scene-check/main.swift -o "$work/reference"
+          swiftc -O "$DIAMOND/DiamondAnimation.swift" .github/scene-check/main.swift -o "$work/portable"
+          "$work/reference" > "$work/expected"
+          "$work/portable" > "$work/actual"
+          python3 .github/scene-check/compare.py "$work/expected" "$work/actual"
