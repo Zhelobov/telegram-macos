@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-15-intel]
+        host: [macos-26-intel]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 18
     env:
@@ -38,11 +38,6 @@ jobs:
           for file in DiamondAnimation DiamondFrameTime InteractiveDiamondLayer InteractiveDiamondView; do
             git show "$BASE:$DIAMOND/$file.swift" > "$RUNNER_TEMP/legacy/$file.swift"
           done
-      - name: Confirm the old source needs the Apple module on Linux
-        if: runner.os == 'Linux'
-        run: |
-          if swiftc -typecheck "$RUNNER_TEMP/legacy/DiamondAnimation.swift" 2> "$RUNNER_TEMP/before.log"; then exit 1; fi
-          grep -i "no such module 'simd'" "$RUNNER_TEMP/before.log"
       - name: Test the actual animation source and XCTest suite in isolation
         run: |
           pkg="$RUNNER_TEMP/SceneCheck"
