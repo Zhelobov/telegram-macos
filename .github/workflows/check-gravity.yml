@@ -1,0 +1,96 @@
+name: Check Gallery video gravity
+on:
+  push:
+    branches: [checks/gallery-video-gravity]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 16
+    env:
+      CORE: packages/MediaPlayerCore/Sources/MediaPlayerCore
+      GALLERY: packages/GalleryUI/Sources/GalleryUI
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/GalleryUI
+            packages/MediaPlayerCore
+      - name: Parse all edited Swift and prepare the two portable sources
+        run: |
+          uname -sm
+          swift --version
+          for file in "$GALLERY"/{ChunkedNativeMediaPlayer,HLSVideoNativeContentView,MGalleryPhotoItem,NativeMediaPlayer,SVideoController,UniversalVideoContentVideoQuality,GalleryVideoLayout}.swift "$CORE"/{MediaPlayerView,VideoGravity}.swift packages/MediaPlayerCore/Tests/MediaPlayerCoreTests/MediaPlayerSurfaceTests.swift packages/GalleryUI/Tests/GalleryUITests/GalleryVideoLayoutTests.swift; do
+            echo "$file"
+            swiftc -frontend -parse "$file"
+          done
+          pkg="$RUNNER_TEMP/GravityCheck"
+          mkdir -p "$pkg/Sources/MediaPlayerCore" "$pkg/Sources/GalleryUI" "$pkg/Tests/GalleryUITests"
+          cp "$CORE/VideoGravity.swift" "$pkg/Sources/MediaPlayerCore"
+          cp "$GALLERY/GalleryVideoLayout.swift" "$pkg/Sources/GalleryUI"
+          cp packages/GalleryUI/Tests/GalleryUITests/GalleryVideoLayoutTests.swift "$pkg/Tests/GalleryUITests"
+          cat > "$pkg/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "GravityCheck", platforms: [.macOS(.v10_13)], targets: [
+              .target(name: "MediaPlayerCore"),
+              .target(name: "GalleryUI", dependencies: ["MediaPlayerCore"]),
+              .testTarget(name: "GalleryUITests", dependencies: ["GalleryUI", "MediaPlayerCore"])
+          ])
+          SWIFT
+      - name: Run the layout tests in release and debug
+        run: |
+          swift test --package-path "$RUNNER_TEMP/GravityCheck" -c release --jobs 3
+          swift test --package-path "$RUNNER_TEMP/GravityCheck" -c debug --jobs 3
+      - name: Check native video gravity and compare full screen geometry
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          echo 'import AppKit' > "$RUNNER_TEMP/clock.swift"
+          echo 'let t = CACurrentMediaTime()' >> "$RUNNER_TEMP/clock.swift"
+          swiftc -typecheck "$RUNNER_TEMP/clock.swift"
+          pkg="$RUNNER_TEMP/GravityCheck"
+          {
+            echo 'import AVFoundation'
+            sed -n '/^extension VideoGravity {$/,/^}$/p' "$CORE/MediaPlayerView.swift"
+          } > "$pkg/Sources/MediaPlayerCore/Native.swift"
+          cat > "$pkg/Tests/GalleryUITests/NativeTests.swift" <<'SWIFT'
+          import AVFoundation
+          import AppKit
+          import XCTest
+          @testable import MediaPlayerCore
+          @testable import GalleryUI
+          final class NativeTests: XCTestCase {
+              func testDisplayLayer() {
+                  let layer = AVSampleBufferDisplayLayer()
+                  let modes: [(VideoGravity, AVLayerVideoGravity)] = [(.resizeAspect, .resizeAspect), (.resizeAspectFill, .resizeAspectFill), (.resize, .resize)]
+                  for (value, expected) in modes {
+                      layer.videoGravity = value.layerGravity
+                      XCTAssertEqual(layer.videoGravity, expected)
+                  }
+              }
+              func testWindowFrames() {
+                  for i in 0..<10000 {
+                      let x = CGFloat(i % 79) * 0.125
+                      let y = CGFloat(i % 317) - 16.25
+                      let rect = NSMakeRect(x, y, CGFloat(i % 163) * 9.5, CGFloat(i % 113) * 7.25)
+                      let screen = NSMakeRect(CGFloat(i % 3 - 1) * 1920, CGFloat(i % 7 - 3) * 1080, 1920, 1080)
+                      let top = CGFloat(i % 47)
+                      let enter = GalleryVideoLayout.entering(video: rect, screenHeight: screen.height)
+                      let leave = GalleryVideoLayout.restoring(video: rect, screen: screen, topInset: top)
+                      XCTAssertEqual(enter.frame, NSMakeRect(rect.minX, screen.height - rect.maxY, rect.width, rect.height))
+                      XCTAssertEqual(leave.frame, NSMakeRect(screen.minX + rect.minX, screen.minY + screen.height - rect.maxY - top, rect.width, rect.height))
+                      XCTAssertEqual(enter.gravity.layerGravity, .resizeAspect)
+                      XCTAssertEqual(leave.gravity.layerGravity, .resizeAspectFill)
+                  }
+              }
+          }
+          SWIFT
+          swift test --package-path "$pkg" -c release --jobs 3
