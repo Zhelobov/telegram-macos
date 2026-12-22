@@ -80,13 +80,17 @@ public struct WindowsDisplayLayout: Equatable {
         var origins: [CGPoint?] = Array(repeating: nil, count: monitors.count)
         origins[0] = .zero
         var reached = [0]
-        var next = 0
-        while next < reached.count {
-            let parent = reached[next]
-            next += 1
+        var nextEdge = 0
+        var nextCorner = 0
+        while reached.count < monitors.count && nextCorner < reached.count {
+            let allowCorners = nextEdge == reached.count
+            let parent = reached[allowCorners ? nextCorner : nextEdge]
+            if allowCorners { nextCorner += 1 } else { nextEdge += 1 }
             guard let origin = origins[parent] else { continue }
             for child in monitors.indices where origins[child] == nil {
                 guard let offset = offset(of: monitors[child], from: monitors[parent]) else { continue }
+                let overlap = monitors[parent].bounds.intersection(monitors[child].bounds)
+                guard allowCorners || overlap.width > 0 || overlap.height > 0 else { continue }
                 origins[child] = CGPoint(x: origin.x + offset.x, y: origin.y + offset.y)
                 reached.append(child)
             }

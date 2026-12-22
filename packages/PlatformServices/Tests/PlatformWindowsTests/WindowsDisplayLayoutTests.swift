@@ -48,6 +48,28 @@ final class WindowsDisplayLayoutTests: XCTestCase {
         XCTAssertEqual(layout.screens.map(\.frame.width), [1920, 1920, 1920])
     }
 
+    func testSharedEdgesTakePriorityOverACornerOfThePrimaryScreen() {
+        let main = monitor("main", 0, 0, 1920, 1080, primary: true)
+        let diagonal = monitor("diagonal", 1920, 1080, 1920, 1080, dpi: 144)
+        let right = monitor("right", 1920, 0, 1920, 1080, dpi: 192)
+        let below = monitor("below", 0, 1080, 1920, 1080, dpi: 192)
+
+        let column = WindowsDisplayLayout([diagonal, main, right])
+        XCTAssertEqual(column.screens[2].frame.maxY, column.screens[1].frame.minY)
+        XCTAssertEqual(column.frame(of: diagonal.bounds), CGRect(x: 1920, y: -180, width: 1280, height: 720))
+
+        let row = WindowsDisplayLayout([main, below, diagonal])
+        XCTAssertEqual(row.screens[2].frame.minX, row.screens[1].frame.maxX)
+        XCTAssertEqual(row.frame(of: diagonal.bounds), CGRect(x: 960, y: -720, width: 1280, height: 720))
+    }
+
+    func testCornerOnlyNeighborKeepsItsOwnScale() {
+        let main = monitor("main", 0, 0, 1920, 1080, primary: true)
+        let upperLeft = monitor("upperLeft", -1920, -1080, 1920, 1080, dpi: 192)
+        let layout = WindowsDisplayLayout([main, upperLeft])
+        XCTAssertEqual(layout.screens[1].frame, CGRect(x: -960, y: 1080, width: 960, height: 540))
+    }
+
     func testPrimaryComesFirstAndOrderDoesNotDependOnEnumeration() {
         let monitors = [monitor("b", -1920, 0, 1920, 1080), monitor("a", 0, 0, 1920, 1080, primary: true), monitor("c", 1920, 0, 1920, 1080)]
         let expected = WindowsDisplayLayout(monitors)
