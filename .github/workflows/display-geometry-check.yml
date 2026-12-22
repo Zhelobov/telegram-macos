@@ -1,0 +1,41 @@
+name: Check PlatformWindows geometry
+on:
+  push:
+    branches: [checks/windows-display-edges]
+permissions:
+  contents: read
+jobs:
+  geometry:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Reproduce with upstream geometry
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          sw_vers
+          xcodebuild -version
+          cp -R packages/PlatformServices "$RUNNER_TEMP/Before"
+          git show c60f84a6fb2b50b68d617714c1f3b8992326af73:packages/PlatformServices/Sources/PlatformWindows/WindowsDisplayLayout.swift > "$RUNNER_TEMP/Before/Sources/PlatformWindows/WindowsDisplayLayout.swift"
+          if swift test --package-path "$RUNNER_TEMP/Before" --filter WindowsDisplayLayoutTests.testSharedEdgesTakePriorityOverACornerOfThePrimaryScreen > "$RUNNER_TEMP/before.log" 2>&1; then
+            cat "$RUNNER_TEMP/before.log"
+            exit 1
+          fi
+          tail -30 "$RUNNER_TEMP/before.log"
+          grep -q 'XCTAssertEqual failed' "$RUNNER_TEMP/before.log"
+      - name: Build and test the complete package
+        if: always()
+        run: swift test --package-path packages/PlatformServices
+      - name: Typecheck against the Xcode package build
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd packages/PlatformServices && xcodebuild -quiet -scheme PlatformWindows -configuration Debug -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/PlatformDD" CODE_SIGNING_ALLOWED=NO build)
+          python3 -B tools/tgcheck --changed --base c60f84a6fb2b50b68d617714c1f3b8992326af73 --dd "$RUNNER_TEMP/PlatformDD/Build"
