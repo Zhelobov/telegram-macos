@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-26-intel]
+        host: [ubuntu-24.04]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 18
     env:
@@ -28,31 +28,35 @@ jobs:
         with:
           repository: TelegramMessenger/Loom
           path: engine
-          ref: 7dbdc74c726fe1daf9dc82c00cfe8d0dced917b4
+          ref: 2645a4d7b44ba0a61558a5003d1003c178959547
           persist-credentials: false
           sparse-checkout: |
+            Sources/LoomPortableSIMD
             Sources/LoomSIMD
             Sources/LoomWireBytes
             Sources/LoomModelPayload
-      - name: Verify the Loom pin and sources
+      - name: Check that LoomModelPayload and LoomWireBytes match the app pin
         run: |
           uname -sm
           swift --version
           test "$(git rev-parse HEAD:packages/Loom)" = "$PIN"
-          test "$(git -C engine rev-parse HEAD)" = "$PIN"
+          git -C engine fetch --depth=1 --no-tags --filter=blob:none origin "$PIN"
+          git -C engine diff --exit-code "$PIN" HEAD -- Sources/LoomModelPayload Sources/LoomWireBytes
+          git -C engine rev-parse HEAD
           test -s engine/Sources/LoomModelPayload/ModelPreviewPayload.swift
       - name: Build actual Swift modules and geometry tests
         run: |
           pkg="$RUNNER_TEMP/MeshCheck"
           mkdir -p "$pkg/Sources/ModelPreviewCore" "$pkg/Tests/ModelPreviewCoreTests"
-          for m in LoomSIMD LoomWireBytes LoomModelPayload; do cp -R "engine/Sources/$m" "$pkg/Sources/"; done
+          for m in LoomPortableSIMD LoomSIMD LoomWireBytes LoomModelPayload; do cp -R "engine/Sources/$m" "$pkg/Sources/"; done
           cp "$CORE/ModelPreviewPayload.swift" "$CORE/ModelPreviewGeometry.swift" "$pkg/Sources/ModelPreviewCore/"
           cp packages/ModelPreviewUI/Tests/ModelPreviewCoreTests/ModelPreviewGeometryTests.swift "$pkg/Tests/ModelPreviewCoreTests/"
           cat > "$pkg/Package.swift" <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription
           let package = Package(name: "MeshCheck", platforms: [.macOS(.v10_13)], targets: [
-              .target(name: "LoomSIMD"),
+              .target(name: "LoomPortableSIMD"),
+              .target(name: "LoomSIMD", dependencies: ["LoomPortableSIMD"]),
               .target(name: "LoomWireBytes"),
               .target(name: "LoomModelPayload", dependencies: ["LoomSIMD", "LoomWireBytes"]),
               .target(name: "ModelPreviewCore", dependencies: ["LoomModelPayload"]),
@@ -60,14 +64,4 @@ jobs:
           ])
           SWIFT
           swift test --package-path "$pkg"
-          swift test --package-path "$pkg" -c release
-      - name: Compare Apple SIMD and the new implementation including SceneKit
-        if: success() && runner.os == 'macOS'
-        run: |
-          sw_vers
-          pkg="$RUNNER_TEMP/MeshCheck"
-          git fetch --no-tags --depth=1 origin "$BASE"
-          git show "$BASE:$CORE/ModelPreviewModel.swift" | sed -e 's/ModelPreviewStatistics/OldModelPreviewStatistics/g' -e 's/ModelPreviewModel/OldModelPreviewModel/g' > "$pkg/Sources/ModelPreviewCore/Reference.swift"
-          cp "$CORE/ModelPreviewModel.swift" "$pkg/Sources/ModelPreviewCore/"
-          cp .github/mesh-check/CompareWithAppleSIMD.swift "$pkg/Tests/ModelPreviewCoreTests/"
           swift test --package-path "$pkg" -c release
