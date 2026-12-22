@@ -161,6 +161,23 @@ final class LinuxInputTests: XCTestCase {
         XCTAssertEqual(input.globalMonitorCount, 0)
     }
 
+    func testPrimaryDragMonitorIgnoresOtherButtonsAndReleases() {
+        let input = LinuxInput(host: FakeHost())
+        let mask = PlatformEventKind.mouseDragged.monitorMask | PlatformEventKind.mouseUp.monitorMask
+        XCTAssertEqual(mask, (1 << 6) | (1 << 2))
+        var seen: [PlatformEventKind] = []
+        let observation = input.monitorLocal(mask: mask) { event in
+            seen.append(event.kind)
+            return event
+        }
+        for kind in [PlatformEventKind.mouseDown, .mouseDragged, .rightMouseDragged, .rightMouseUp, .mouseUp] {
+            let event = LinuxInputEvent(typeMask: LinuxInputEvent.mask(for: kind), kind: kind, location: .zero)
+            XCTAssertTrue(input.dispatchLocal(event) === event)
+        }
+        XCTAssertEqual(seen, [.mouseDragged, .mouseUp])
+        withExtendedLifetime(observation) {}
+    }
+
     func testLocalMonitorInterceptsMatchingEvents() {
         let input = LinuxInput(host: FakeHost())
         var seen: [UInt64] = []

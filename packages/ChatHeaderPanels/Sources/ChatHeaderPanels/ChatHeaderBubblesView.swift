@@ -1,4 +1,6 @@
-import Cocoa; import PlatformServices
+import Foundation
+import HeaderStackFacts
+import PlatformServices
 import ChatCore
 import LoomCore
 import LoomTelegram
@@ -29,12 +31,11 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     public var popupPlacement: ChatHeaderPopupPlacement? {
         didSet { headerDocument?.popupPlacement = popupPlacement }
     }
-    public private(set) var frame: NSRect
-    public var barBounds: NSRect { frame.size.bounds }
+    public private(set) var frame: CGRect
+    public var barBounds: CGRect { frame.size.bounds }
 
-    private var visibleBarBounds: NSRect {
-        guard let viewport = popupPlacement?.viewport() else { return barBounds }
-        return barBounds.intersection(viewport.offsetBy(dx: -frame.minX, dy: -frame.minY))
+    private var visibleBarBounds: CGRect {
+        HeaderDocumentRegions.visibleBar(in: frame, viewport: popupPlacement?.viewport())
     }
 
     private var backingScaleFactor: CGFloat { view.backingScaleFactor }
@@ -57,11 +58,11 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     private var lastBarLayoutScale: CGFloat?
     private var lastBarLayoutLeftInset: CGFloat?
 
-    public func inlinePinnedMessageFrame(for width: CGFloat) -> NSRect? {
+    public func inlinePinnedMessageFrame(for width: CGFloat) -> CGRect? {
         hasInlinePinnedMessage ? headerPlan(for: width)?.pinned : nil
     }
 
-    public func inlineHeaderFrame(for width: CGFloat) -> NSRect? {
+    public func inlineHeaderFrame(for width: CGFloat) -> CGRect? {
         headerPlan(for: width)?.accessory
     }
 
@@ -89,7 +90,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     }
 
     private var titleLoom: ChatHeaderTitleLoomView?
-    private var pluginHeader: NSView?
+    private var pluginHeader: LoomHost?
     private var pluginHeaderKnowsPeer = false
     var loomTitleView: ChatHeaderTitleLoomView? { titleLoom }
     private var measuredTitle: String?
@@ -113,7 +114,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         headerDocument != nil
     }
 
-    private var menuAnchor: NSView {
+    private var menuAnchor: PlatformHost {
         if let headerDocument {
             return headerDocument.anchor(for: "cluster|menu", slot: "menu") ?? headerDocument.view
         }
@@ -196,9 +197,9 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     private var avatarHidden = false
     private var typing: Value = .null
 
-    private var titleLockImage: CGImage?
+    private var titleLockImage: LoomPixelImage?
 
-    private var liveBadge: CGImage?
+    private var liveBadge: LoomPixelImage?
 
     private var presenceManager: PeerPresenceStatusManager?
 
@@ -225,16 +226,13 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         return false
     }
 
-    public func contentInteractionView(for stableId: AnyHashable, animateIn: Bool) -> NSView? {
-        if chatInteraction.presentation.mainPeer?.largeProfileImage?.resource.id.stringRepresentation == stableId.base as? String {
-            return titleLoom?.avatarImageInteractionView
-        }
-        return nil
+    public func contentInteractionAnchor(for stableId: AnyHashable, animateIn: Bool) -> InteractionContentAnchor? {
+        guard chatInteraction.presentation.mainPeer?.largeProfileImage?.resource.id.stringRepresentation == stableId.base as? String,
+              let host = titleLoom?.avatarImageInteractionView else { return nil }
+        return InteractionContentAnchor(host: host)
     }
-    public func interactionControllerDidFinishAnimation(interactive _: Bool, for stableId: AnyHashable) {
-    }
-    public func addAccesoryOnCopiedView(for stableId: AnyHashable, view: NSView) {
-    }
+
+    public func interactionControllerDidFinishAnimation(interactive _: Bool, for stableId: AnyHashable) {}
 
     private var peerView: PeerView?
     private var story: PeerExpiringStoryListContext.State?
@@ -274,9 +272,9 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
 
     private var backLoomView: ChatHeaderBackLoomView?
 
-    private var forumImage: CGImage?
-    private var panelImage: CGImage?
-    private var puzzleImage: CGImage?
+    private var forumImage: LoomPixelImage?
+    private var panelImage: LoomPixelImage?
+    private var puzzleImage: LoomPixelImage?
     private var showsChats = false
 
     public var backHandler: (() -> Void)?
@@ -305,7 +303,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         case done
     }
 
-    public init(frame frameRect: NSRect, chatInteraction: ChatInteraction, loomEnvironment: LoomUIEnvironment? = nil) {
+    public init(frame frameRect: CGRect, chatInteraction: ChatInteraction, loomEnvironment: LoomUIEnvironment? = nil) {
         self.chatInteraction = chatInteraction
         self.frame = frameRect
         let document = ChatHeaderDocumentView(chatInteraction, environment: loomEnvironment, size: frameRect.size)
@@ -359,7 +357,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             view.onAction = { [weak self] action in self?.performClusterAction(action) }
             clusterPart = view
         }
-        if let view = ChatHeaderLoomPanels.make(ChatHeaderBackLoomView.self, chatInteraction, environment: loomEnvironment, size: NSMakeSize(40, 40), document: document, key: "back") {
+        if let view = ChatHeaderLoomPanels.make(ChatHeaderBackLoomView.self, chatInteraction, environment: loomEnvironment, size: CGSize(width: 40, height: 40), document: document, key: "back") {
             backLoomView = view
         }
         updateLocalizationAndTheme(theme: theme)
@@ -484,12 +482,12 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     }
 
     private func showClusterMenu() {
-        let event = Platform.current.input.nativeEvent
+        let event = Platform.current.input.currentEvent
         guard let menu = menuContextMenu?() else { return }
-        if let event, event.type == .leftMouseUp || event.type == .leftMouseDown {
+        if let event, event.kind == .mouseUp || event.kind == .mouseDown {
             LoomMenuHost.present(menu, event: event, for: menuAnchor)
-        } else if let window = view.window, let anchor = headerDocument?.anchor(for: "cluster|menu") {
-            let point = anchor.convert(NSMakePoint(anchor.bounds.midX, anchor.bounds.midY), to: nil)
+        } else if let window = view.hostWindow, let anchor = headerDocument?.anchor(for: "cluster|menu") {
+            let point = anchor.point(anchor.bounds.center, toHost: nil)
             if let event = Platform.current.input.pointerEvent(.mouseDown, at: point, in: window) {
                 LoomMenuHost.present(menu, event: event, for: menuAnchor)
             }
@@ -603,7 +601,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             "name": .string(link?.name ?? custom?.kind.text ?? presentation.threadInfo?.info.title ?? ""),
             "status": .string(link?.link ?? custom?.kind.status ?? ""), "working": .bool(custom?.isWorking == true),
             "subject": subject.map { subjectFacts($0, peerView: peerView, presence: presence) } ?? .null,
-            "now": .int(Int(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)),
+            "now": .int(Int(Date().timeIntervalSince1970)),
             "timeDifference": .int(Int(chatInteraction.interactionContext.timeDifference)),
         ]
         let plan = headerDocument?.request("headerTitle", facts)
@@ -702,7 +700,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     }
 
     private func invalidateHostLayout() {
-        (view.nextResponder as? NSView ?? view.superview)?.needsLayout = true
+        ((view.nextResponder as? LoomHost)?.appKitView ?? view.superview)?.needsLayout = true
     }
 
     public func batchHeaderDocument(_ body: () -> Void) {
@@ -713,7 +711,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         }
     }
 
-    public func updateLayout(frame: NSRect, transition: ContainedViewLayoutTransition) {
+    public func updateLayout(frame: CGRect, transition: ContainedViewLayoutTransition) {
         self.frame = frame
         guard headerDocument != nil else {
             if popupPlacement != nil { view.hitTestRegions = [visibleBarBounds] }
@@ -725,11 +723,11 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         }
     }
 
-    private func documentFrame(for size: NSSize) -> NSRect {
-        NSRect(origin: frame.origin, size: NSSize(width: size.width, height: size.height + extendedContentHeight))
+    private func documentFrame(for size: CGSize) -> CGRect {
+        CGRect(origin: frame.origin, size: CGSize(width: size.width, height: size.height + extendedContentHeight))
     }
 
-    private func applyLayout(size: NSSize, transition: ContainedViewLayoutTransition) {
+    private func applyLayout(size: CGSize, transition: ContainedViewLayoutTransition) {
         lastBarLayoutScale = backingScaleFactor
         lastBarLayoutLeftInset = leftSideInset
         guard let headerDocument, let plan = headerPlan(for: size.width, height: size.height) else { return }
@@ -737,7 +735,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             invalidateHostLayout()
         }
         appliedPlan = plan
-        if let pluginHeader {
+        if let pluginHeader = pluginHeader?.appKitView {
             pluginHeader.isHidden = plan.plugin == nil
             if let frame = plan.plugin {
                 transition.updateFrame(view: pluginHeader, frame: frame)

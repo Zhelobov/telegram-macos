@@ -1,0 +1,83 @@
+name: Check chat header layout
+on:
+  push:
+    branches: [checks/chat-header-layout]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 22
+    env:
+      PKG: packages/ChatHeaderPanels
+      MACPKG: packages/PlatformMac
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/ChatHeaderPanels
+            packages/PlatformServices
+            packages/PlatformMac
+            packages/PlatformIsolation
+            packages/Strings
+      - name: Parse all changes and prepare the portable targets
+        run: |
+          uname -sm
+          swift --version
+          for file in packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderBubblesView.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderDocument.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderDocumentLayout.swift packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift packages/ChatHeaderPanels/Sources/HeaderStackFacts/HeaderDocumentRegions.swift packages/ChatHeaderPanels/Tests/HeaderStackFactsTests/HeaderDocumentRegionsTests.swift packages/PlatformServices/Sources/PlatformServices/PlatformApplication.swift packages/PlatformServices/Sources/PlatformLinux/PortalInput.swift packages/PlatformServices/Tests/PlatformLinuxTests/LinuxInputTests.swift; do swiftc -frontend -parse "$file"; done
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            swift package --package-path "$PKG" dump-package > "$RUNNER_TEMP/full.json"
+            cp -R "$PKG" "$RUNNER_TEMP/HeaderTests"
+            PKG="$RUNNER_TEMP/HeaderTests"
+            sed -i '' 's/#if os(macOS)/#if os(Linux)/' "$PKG/Package.swift"
+            echo "PKG=$PKG" >> "$GITHUB_ENV"
+          fi
+      - name: Verify header geometry on the portable targets
+        run: |
+          swift test --package-path "$PKG" -c debug
+          swift test --package-path "$PKG" -c release
+      - name: Verify the event filter and existing Linux input behavior
+        run: |
+          for mode in debug release; do
+            swift test --package-path packages/PlatformServices -c "$mode" --filter LinuxInputTests
+          done
+      - name: Check negative controls against the new tests
+        if: runner.os == 'Linux'
+        run: |
+          sed -i 's/height: Double(rect.size.height)/height: Double(abs(rect.size.height))/;s/dx: -frame.minX/dx: frame.minX/' "$PKG/Sources/HeaderStackFacts/HeaderDocumentRegions.swift"
+          if swift test --package-path "$PKG" --filter HeaderDocumentRegionsTests > "$RUNNER_TEMP/broken" 2>&1; then exit 1; fi
+          grep -E '2 tests, with [1-9].*failures' "$RUNNER_TEMP/broken"
+          sed -i 's/case .mouseDragged: type = 6/case .mouseDragged: type = 7/' packages/PlatformServices/Sources/PlatformServices/PlatformApplication.swift
+          if swift test --package-path packages/PlatformServices --filter testPrimaryDragMonitor > "$RUNNER_TEMP/wrongmask" 2>&1; then exit 1; fi
+          grep -E 'testPrimaryDragMonitor.*(failed|XCTAssert)' "$RUNNER_TEMP/wrongmask"
+      - name: Compare event masks with the AppKit event types
+        if: runner.os == 'macOS'
+        run: |
+          cd packages/PlatformServices
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import AppKit
+          import PlatformServices
+          let pairs: [(PlatformEventKind, NSEvent.EventTypeMask)] = [
+              (.mouseDown, .leftMouseDown), (.mouseDragged, .leftMouseDragged), (.mouseUp, .leftMouseUp),
+              (.rightMouseDown, .rightMouseDown), (.rightMouseDragged, .rightMouseDragged), (.rightMouseUp, .rightMouseUp),
+              (.otherMouseDown, .otherMouseDown), (.otherMouseDragged, .otherMouseDragged), (.otherMouseUp, .otherMouseUp),
+              (.mouseMoved, .mouseMoved), (.mouseEntered, .mouseEntered), (.mouseExited, .mouseExited), (.pressure, .pressure),
+              (.scroll, .scrollWheel), (.swipe, .swipe), (.keyDown, .keyDown), (.keyUp, .keyUp), (.modifiersChanged, .flagsChanged)
+          ]
+          for (kind, mask) in pairs {
+              precondition(kind.monitorMask == UInt64(mask.rawValue))
+          }
+          precondition(PlatformEventKind.other.monitorMask == 0)
+          print("Matched", pairs.count, "AppKit input masks")
+          SWIFT
+          swift build --product PlatformServices
+          bin=$(swift build --show-bin-path)
+          swiftc -I "$bin/Modules" -L "$bin" -lPlatformServices -Xlinker -rpath -Xlinker "$bin" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/masks"
+          "$RUNNER_TEMP/masks"
