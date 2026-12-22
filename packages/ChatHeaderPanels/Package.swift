@@ -33,8 +33,8 @@ let package = Package(
         .package(name: "LoomTelegram", path: "../LoomTelegram"), .package(name: "InputView", path: "../InputView"), .package(name: "LoomAppKit", path: "../LoomAppKit"),
     ] + deps.map { .package(name: $0.0, path: $0.1) },
     targets: [
-        .target(name: "HeaderStackFacts"),
-        .testTarget(name: "HeaderStackFactsTests", dependencies: ["HeaderStackFacts"]),
+        .target(name: "HeaderStackFacts", dependencies: [.product(name: "LoomGeometry", package: "Loom")]),
+        .testTarget(name: "HeaderStackFactsTests", dependencies: ["HeaderStackFacts", .product(name: "LoomGeometry", package: "Loom")]),
         .target(name: "CaptureRegions"),
         .testTarget(name: "CaptureRegionsTests", dependencies: ["CaptureRegions"]),
         .target(
@@ -63,9 +63,10 @@ let package = Package(
 #else
 let package = Package(
     name: "ChatHeaderPanels",
+    dependencies: [.package(name: "Loom", path: "../Loom")],
     targets: [
-        .target(name: "HeaderStackFacts"),
-        .testTarget(name: "HeaderStackFactsTests", dependencies: ["HeaderStackFacts"]),
+        .target(name: "HeaderStackFacts", dependencies: [.product(name: "LoomGeometry", package: "Loom")]),
+        .testTarget(name: "HeaderStackFactsTests", dependencies: ["HeaderStackFacts", .product(name: "LoomGeometry", package: "Loom")]),
         .target(name: "CaptureRegions"),
         .testTarget(name: "CaptureRegionsTests", dependencies: ["CaptureRegions"]),
     ]

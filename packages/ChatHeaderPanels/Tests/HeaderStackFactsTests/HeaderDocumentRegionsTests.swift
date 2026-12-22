@@ -1,4 +1,4 @@
-import Foundation
+import LoomGeometry
 import HeaderStackFacts
 import XCTest
 

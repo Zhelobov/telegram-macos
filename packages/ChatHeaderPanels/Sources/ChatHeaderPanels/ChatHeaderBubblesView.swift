@@ -78,7 +78,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
             "preview": .bool(chatInteraction.mode == .preview), "pinnedMode": .bool(chatInteraction.mode == .pinned),
             "botForum": .bool((presentation.mainPeer as? TelegramUser)?.botInfo?.flags.contains(.hasForum) == true),
             "thread": .bool(presentation.chatLocation.threadId != nil),
-            "plugin": number(pluginHeader?.frame.width), "pin": .bool(hasInlinePinnedMessage),
+            "plugin": number(pluginHeader?.view.frame.width), "pin": .bool(hasInlinePinnedMessage),
             "topic": .bool(avatarHidden), "compact": .bool(compactTitle), "inline": .bool(displaysInlineHeader), "titled": .bool(measuredTitle != nil),
             "companions": .int(loomCompanions.count),
             "titleText": .string(measuredTitle ?? ""), "statusText": .string(measuredStatus),
@@ -90,7 +90,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
     }
 
     private var titleLoom: ChatHeaderTitleLoomView?
-    private var pluginHeader: LoomHost?
+    private var pluginHeader: LoomViewSlot?
     private var pluginHeaderKnowsPeer = false
     var loomTitleView: ChatHeaderTitleLoomView? { titleLoom }
     private var measuredTitle: String?
@@ -166,7 +166,7 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         case "custom":
             guard let index = route["index"]?.asInt, actions.indices.contains(index),
                   let anchor = route["anchor"]?.asString else { return }
-            actions[index].handler(headerDocument?.anchor(for: anchor) ?? view, view.superview ?? view)
+            actions[index].handler(headerDocument?.anchor(for: anchor) ?? view, view.parentHost ?? view)
             if route["refresh"]?.isTruthy == true { syncCluster() }
         case "call":
             callHandler?()
@@ -374,19 +374,19 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         }
         let peer = chatInteraction.peer ?? peerView.flatMap { peerViewMainPeer($0) }
         pluginHeaderKnowsPeer = peer != nil
-        let next = chatInteraction.mode == .history ? ChatPluginHooks.header?(chatInteraction.interactionContext, chatInteraction.peerId, peer)?.view : nil
+        let next = chatInteraction.mode == .history ? ChatPluginHooks.header?(chatInteraction.interactionContext, chatInteraction.peerId, peer) : nil
         guard pluginHeader != nil || next != nil else { return }
-        pluginHeader?.removeFromSuperview()
+        pluginHeader?.view.removeFromSuperview()
         pluginHeader = next
         if let next {
-            view.addSubview(next, positioned: .above, relativeTo: nil)
+            view.addSubview(next.view, positioned: .above, relativeTo: nil)
         }
         needsLayout = true
     }
 
     public func updateLocalizationAndTheme(theme: TelegramPresentationTheme) {
         if headerDocument == nil {
-            (pluginHeader as? AppearanceViewProtocol)?.updateLocalizationAndTheme(theme: theme)
+            (pluginHeader?.view as? AppearanceViewProtocol)?.updateLocalizationAndTheme(theme: theme)
         }
         self.currentChatTheme = theme
 
@@ -699,10 +699,6 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         return presentation.isTopicMode || (chatInteraction.mode == .preview && presentation.chatLocation.threadId != nil && !presentation.isMonoforum && !isSavedChatPreview(presentation))
     }
 
-    private func invalidateHostLayout() {
-        ((view.nextResponder as? LoomHost)?.appKitView ?? view.superview)?.needsLayout = true
-    }
-
     public func batchHeaderDocument(_ body: () -> Void) {
         if let headerDocument {
             headerDocument.batch(body)
@@ -732,10 +728,10 @@ public final class ChatHeaderBubblesView: InteractionContentViewProtocol {
         lastBarLayoutLeftInset = leftSideInset
         guard let headerDocument, let plan = headerPlan(for: size.width, height: size.height) else { return }
         if !plan.hasSameFrames(as: appliedPlan) {
-            invalidateHostLayout()
+            view.invalidateHostLayout()
         }
         appliedPlan = plan
-        if let pluginHeader = pluginHeader?.appKitView {
+        if let pluginHeader = pluginHeader?.view {
             pluginHeader.isHidden = plan.plugin == nil
             if let frame = plan.plugin {
                 transition.updateFrame(view: pluginHeader, frame: frame)

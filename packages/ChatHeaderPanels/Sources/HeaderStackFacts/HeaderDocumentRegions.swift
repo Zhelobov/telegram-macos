@@ -1,4 +1,4 @@
-import Foundation
+import LoomGeometry
 
 extension HeaderStackBounds {
     package init(_ rect: CGRect) {
