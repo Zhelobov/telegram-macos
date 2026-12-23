@@ -51,6 +51,7 @@ jobs:
             swift test --package-path "$PKG" -c "$config" -j 4
           done
       - name: Check platform services
+        if: always()
         shell: bash
         run: |
           swift test --package-path packages/PlatformServices --filter PlatformRegistryTests -j 4 > registry.log 2>&1 || { grep -E 'error:|failed' registry.log | cut -c1-220 | tail -28; tail -12 registry.log; exit 1; }
