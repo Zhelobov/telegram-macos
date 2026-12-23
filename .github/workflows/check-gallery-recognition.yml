@@ -22,7 +22,6 @@ jobs:
           sparse-checkout: |
             packages/GalleryUI
             packages/PlatformMac
-            packages/BoundedInflate
             packages/PlatformServices
       - name: Use the installed Swift 6.2.3 toolchain
         run: |
@@ -47,20 +46,18 @@ jobs:
           (pkg/'Package.swift').write_text("""// swift-tools-version:5.9
           import PackageDescription
           let package = Package(name: "CopyTests", platforms: [.macOS(.v10_13)],
-              dependencies: [.package(path: "../PlatformServices"), .package(path: "../BoundedInflate")],
+              dependencies: [.package(path: "../PlatformServices")],
               targets: [
-                  .target(name: "ServiceSandbox", linkerSettings: [.linkedFramework("Security")]),
-                  .target(name: "MacKeyboardLayout"),
-                  .target(name: "PlatformMacSystem"),
-                  .target(name: "PlatformFormulaMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
-                  .target(name: "IsolatedXPC", dependencies: ["ServiceSandbox", .product(name: "BoundedMemory", package: "BoundedInflate"), .product(name: "PlatformServices", package: "PlatformServices")]),
-                  .target(name: "PlatformMac", dependencies: ["IsolatedXPC", "PlatformMacSystem", "MacKeyboardLayout", "PlatformFormulaMac", .product(name: "PlatformServices", package: "PlatformServices")]),
+                  .target(name: "PlatformMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
                   .target(name: "GalleryRecognitionModel"),
                   .testTarget(name: "CopyTests", dependencies: ["PlatformMac", "GalleryRecognitionModel", .product(name: "PlatformServices", package: "PlatformServices")])
               ])
           """)
-          for target in ['ServiceSandbox', 'MacKeyboardLayout', 'PlatformMacSystem', 'PlatformFormulaMac', 'IsolatedXPC', 'PlatformMac']:
-              shutil.copytree(base/'Sources'/target,pkg/'Sources'/target,dirs_exist_ok=True)
+          shutil.copyfile(base/'Sources/PlatformMac/MacPasteboard.swift',mac/'MacPasteboard.swift')
+          image=(base/'Sources/PlatformMac/MacImage.swift').read_text()
+          jpeg=image[image.index('public extension MacPlatform {'):image.index('public extension PlatformImage {')]
+          assert 'func jpegData' in jpeg
+          (mac/'MacImage.swift').write_text(image.replace(jpeg,''))
           shutil.copytree('packages/GalleryUI/Sources/GalleryRecognitionModel',pkg/'Sources/GalleryRecognitionModel')
           source=(base/'Tests/PlatformMacTests/MacPlatformTests.swift').read_text()
           def test(name):
