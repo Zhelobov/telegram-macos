@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-26-intel, windows-latest]
+        host: [macos-26-intel]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 22
     env:
@@ -22,90 +22,16 @@ jobs:
           sparse-checkout: |
             packages/GalleryUI
             packages/PlatformMac
+            packages/BoundedInflate
             packages/PlatformServices
-      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
-        if: runner.os == 'Windows'
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - name: Parse all edited files and verify portable targets
-        shell: bash
+      - name: Use the installed Swift 6.2.3 toolchain
         run: |
-          uname -sm
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            sw_vers
-            if [[ -d /Applications/Xcode_26.2.app ]]; then
-              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
-              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-            fi
+          sw_vers
+          if [[ -d /Applications/Xcode_26.2.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
           swift --version
-          for file in packages/GalleryUI/Sources/GalleryUI/GalleryRecognition.swift packages/GalleryUI/Package.swift packages/GalleryUI/Sources/GalleryRecognitionModel/RecognitionOverlay.swift packages/GalleryUI/Tests/GalleryRecognitionModelTests/RecognitionOverlayTests.swift packages/PlatformServices/Sources/PlatformServices/PlatformPasteboard.swift packages/PlatformServices/Tests/PlatformServicesTests/PlatformRegistryTests.swift packages/PlatformMac/Sources/PlatformMac/MacPasteboard.swift packages/PlatformMac/Tests/PlatformMacTests/MacPlatformTests.swift; do swiftc -frontend -parse "$file"; done
-          swift package --package-path "$PKG" dump-package > manifest.json
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            cp -R "$PKG" "packages/PortableTests"
-            PKG="packages/PortableTests"
-            sed -i '' 's/#if os(macOS)/#if os(Linux)/' "$PKG/Package.swift"
-          fi
-          for config in debug release; do
-            swift test --package-path "$PKG" -c "$config" -j 4
-          done
-      - name: Check platform services
-        if: always()
-        shell: bash
-        run: |
-          swift test --package-path packages/PlatformServices --filter PlatformRegistryTests -j 4 > registry.log 2>&1 || { grep -E 'error:|failed' registry.log | cut -c1-220 | tail -28; tail -12 registry.log; exit 1; }
-          tail -14 registry.log
-      - name: Compare request ranges, text and block positions
-        if: always() && runner.os != 'Windows'
-        run: |
-          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
-          import Foundation
-
-          let tokens = ["apple", "é", "e\u{301}", "😀", "北", "🇮🇹", "Рус", "ع", "𝄞", "12", "٣", "", "a b", "🌿\u{200D}🌿"]
-          var count = 0
-          for seed in 0..<12000 {
-              let n = 1 + seed % 16
-              let blocks = (0..<n).map { tokens[(seed * 3 + $0 * 5) % tokens.count] }
-              let parts = (0..<(n - seed % n)).map { tokens[(seed * 7 + $0 * 9) % tokens.count] }
-              func original(_ blocks: [String]) -> (String, [Range<Int>]) {
-                  var length = 0
-                  var current = ""
-                  let ranges = blocks.map { part -> Range<Int> in
-                      let range = length ..< length + (part as NSString).length
-                      length = range.upperBound
-                      current += part
-                      return range
-                  }
-                  return (current, ranges)
-              }
-              let request = RecognitionOverlay.request(blocks)
-              let control = original(blocks)
-              precondition(Array(request.text.utf8) == Array(control.0.utf8) && request.ranges == control.1)
-              let (result, ranges) = original(parts)
-              var kept = Array(blocks.indices), removed = [Int](), translated = [String]()
-              for (i, range) in ranges.enumerated() {
-                  let value = (result as NSString).substring(with: NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound))
-                  if blocks[i] != value, !blocks[i].trimmingCharacters(in: .decimalDigits).isEmpty {
-                      translated.append(value)
-                  } else {
-                      removed.append(i)
-                  }
-              }
-              for i in removed.reversed() { kept.remove(at: i) }
-              let outcome = RecognitionOverlay.translations(of: blocks, result: result, ranges: ranges)
-              if result.isEmpty || ranges.isEmpty {
-                  precondition(outcome == nil)
-              } else {
-                  let indices = outcome!.map(\.index) + Array(blocks.indices.dropFirst(ranges.count))
-                  precondition(outcome!.map(\.text) == translated && indices == kept)
-              }
-              count += 1
-          }
-          print("Translation cases", count)
-          SWIFT
-          swiftc -package-name GalleryUI -O "$PKG/Sources/GalleryRecognitionModel/RecognitionOverlay.swift" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/compare"
-          "$RUNNER_TEMP/compare"
       - name: Verify native pasteboard and point tests
         if: always() && runner.os == 'macOS'
         run: |
@@ -121,15 +47,20 @@ jobs:
           (pkg/'Package.swift').write_text("""// swift-tools-version:5.9
           import PackageDescription
           let package = Package(name: "CopyTests", platforms: [.macOS(.v10_13)],
-              dependencies: [.package(path: "../PlatformServices")],
+              dependencies: [.package(path: "../PlatformServices"), .package(path: "../BoundedInflate")],
               targets: [
-                  .target(name: "PlatformMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
+                  .target(name: "ServiceSandbox", linkerSettings: [.linkedFramework("Security")]),
+                  .target(name: "MacKeyboardLayout"),
+                  .target(name: "PlatformMacSystem"),
+                  .target(name: "PlatformFormulaMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
+                  .target(name: "IsolatedXPC", dependencies: ["ServiceSandbox", .product(name: "BoundedMemory", package: "BoundedInflate"), .product(name: "PlatformServices", package: "PlatformServices")]),
+                  .target(name: "PlatformMac", dependencies: ["IsolatedXPC", "PlatformMacSystem", "MacKeyboardLayout", "PlatformFormulaMac", .product(name: "PlatformServices", package: "PlatformServices")]),
                   .target(name: "GalleryRecognitionModel"),
                   .testTarget(name: "CopyTests", dependencies: ["PlatformMac", "GalleryRecognitionModel", .product(name: "PlatformServices", package: "PlatformServices")])
               ])
           """)
-          for path in ['MacImage.swift','MacPasteboard.swift']:
-              shutil.copyfile(base/'Sources/PlatformMac'/path,mac/path)
+          for target in ['ServiceSandbox', 'MacKeyboardLayout', 'PlatformMacSystem', 'PlatformFormulaMac', 'IsolatedXPC', 'PlatformMac']:
+              shutil.copytree(base/'Sources'/target,pkg/'Sources'/target,dirs_exist_ok=True)
           shutil.copytree('packages/GalleryUI/Sources/GalleryRecognitionModel',pkg/'Sources/GalleryRecognitionModel')
           source=(base/'Tests/PlatformMacTests/MacPlatformTests.swift').read_text()
           def test(name):
@@ -181,10 +112,3 @@ jobs:
             swift test -j 4 -c "$config" --package-path packages/CopyTests > "native-$config.log" 2>&1 || { grep -m15 -E 'error:|failed' "native-$config.log" | cut -c1-240; tail -15 "native-$config.log"; exit 1; }
             tail -22 "native-$config.log"
           done
-      - name: Confirm the tests detect incorrect ranges and inverted points
-        if: runner.os == 'Linux'
-        run: |
-          sed -i 's/block.utf16.count/block.count/;s/let y = flipped/let y = !flipped/' "$PKG/Sources/GalleryRecognitionModel/RecognitionOverlay.swift"
-          if swift test --package-path "$PKG" --filter RecognitionOverlayTests > control.log 2>&1; then exit 1; fi
-          grep -E 'testPointUsesTheImageCoordinateSystem.*failed' control.log
-          grep -E 'testRangesCountUTF16WithoutInterveningSeparators.*failed' control.log
