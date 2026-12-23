@@ -1,0 +1,178 @@
+name: Check cached Lottie frames
+on:
+  push:
+    branches: [checks/lottie-frame-refresh]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 14
+    env:
+      PKG: packages/LottiePlayer
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            packages/LottiePlayer
+            packages/BoundedInflate
+      - name: Parse all edited files and compare with the original methods
+        run: |
+          uname -sm
+          swift --version
+          if [[ "$RUNNER_OS" == macOS ]]; then sw_vers; fi
+          swift package --package-path "$PKG" dump-package > "$RUNNER_TEMP/package.json"
+          for file in packages/LottiePlayer/Sources/LottiePlayer/LottieBufferCompressor.swift packages/LottiePlayer/Sources/LottieFrameStorage/LottieFrameReuse.swift packages/LottiePlayer/Tests/LottieFrameStorageTests/LottieFrameReuseTests.swift; do
+            swiftc -frontend -parse "$file"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          ref = "7006f2bb5a72dfc711b821ddc964f66cedff5c7c"
+          path = 'packages/LottiePlayer/Sources/LottiePlayer/LottieBufferCompressor.swift'
+          old = subprocess.check_output(['git', 'show', ref + ':' + path], text=True)
+          def section(start, end):
+              first = old.index(start)
+              return old[first:old.index(end, first)]
+          legacy = 'final class Legacy {\n' + section('    private let comparesFrames:', '    init(_ animation:') + section('    private func rememberCompressed(', '    func readFrame(frame: Int, previousFrame:')
+          legacy += """
+              init(enabled: Bool) { self.comparesFrames = enabled }
+              func read(_ frame: Int, _ previous: Int?, _ compressed: (bytes: [UInt8], count: Int)?, _ succeeds: Bool) -> LottieCachedFrame? {
+                  guard let compressed else {
+                      self.lastCompressedFrame = nil
+                      return nil
+                  }
+                  let reused = self.matchesLastCompressed(compressed, previousFrame: previous)
+                  self.rememberCompressed(compressed, frame: frame)
+                  if reused { return .sameAsPrevious }
+                  guard succeeds else {
+                      self.lastCompressedFrame = nil
+                      return nil
+                  }
+                  return .decoded([7])
+              }
+          }
+          """
+          Path('main.swift').write_text(legacy + r"""
+          for enabled in [true, false] {
+              var actual = LottieFrameReuse(enabled: enabled)
+              let legacy = Legacy(enabled: enabled)
+              var last: Int?
+              var hits = 0
+              var failures = 0
+              var calls = 0
+              var buffer = [UInt8](repeating: 0, count: 576)
+              for i in 0 ..< 20_000 {
+                  let frame = (i * 13 + i / 7) % 79
+                  let previous: Int? = i % 23 == 0 ? nil : (i % 7 == 0 ? -1 : last)
+                  let count = (i / 9 * 73) % 514
+                  if i % 5 == 0 && count > 0 { buffer[count / 2] &+= 1 }
+                  buffer[count] &+= 17
+                  let compressed: (bytes: [UInt8], count: Int)? = i % 17 == 0 ? nil : (buffer, count)
+                  let succeeds = count > 0 && i % 11 != 0
+                  let expected = legacy.read(frame, previous, compressed, succeeds)
+                  var didDecode = false
+                  let result = actual.read(frame: frame, previousFrame: previous, compressed: compressed) { bytes, length in
+                      precondition(!didDecode && bytes == buffer && length == count)
+                      didDecode = true
+                      calls += 1
+                      return succeeds ? [7] : nil
+                  }
+                  precondition(result == expected && didDecode == (compressed != nil && expected != .sameAsPrevious), "Mismatch at \(i)")
+                  if result == .sameAsPrevious { hits += 1 }
+                  if result == nil { failures += 1 }
+                  last = frame
+              }
+              print("Matched 20000 decisions with enabled=\(enabled), hits=\(hits), failures=\(failures), decoder calls=\(calls)")
+              precondition(enabled ? hits > 1000 : hits == 0)
+          }
+          """)
+          PY
+          swiftc -O -package-name LottiePlayer "$PKG/Sources/LottieFrameStorage/LottieFrameReuse.swift" main.swift -o "$RUNNER_TEMP/compare"
+          "$RUNNER_TEMP/compare"
+      - name: Run the Linux package and check a deliberately broken hit
+        if: runner.os == 'Linux'
+        run: |
+          swift test --package-path "$PKG" --jobs 3 -c debug
+          swift test --package-path "$PKG" --jobs 3 -c release
+          bad="$RUNNER_TEMP/Mutation"
+          mkdir -p "$bad"
+          cp -R "$PKG"/{Package.swift,Sources,Tests} "$bad/"
+          sed -i '0,/lastFrame = frame/s//lastFrame = previousFrame/' "$bad/Sources/LottieFrameStorage/LottieFrameReuse.swift"
+          if swift test --package-path "$bad" --jobs 3 --filter testHitsAdvance > "$RUNNER_TEMP/negative.log" 2>&1; then
+            echo "Mutation survived"; exit 1
+          fi
+          grep 'XCTAssertEqual failed' "$RUNNER_TEMP/negative.log" | head -3
+      - name: Run the portable target on macOS with the app codec and four codec tests
+        if: runner.os == 'macOS'
+        run: |
+          pkg="$RUNNER_TEMP/FrameCheck"
+          mkdir -p "$pkg/Sources/LottiePlayer" "$pkg/Tests/LottiePlayerTests"
+          cp -R packages/BoundedInflate "$RUNNER_TEMP/BoundedInflate"
+          cp -R "$PKG/Sources/LottieFrameStorage" "$pkg/Sources/"
+          cp -R "$PKG/Tests/LottieFrameStorageTests" "$pkg/Tests/"
+          cp "$PKG/Sources/LottiePlayer/LottieFrameCodec.swift" "$pkg/Sources/LottiePlayer/"
+          sed '/^#if os(macOS)/,$d' "$PKG/Package.swift" > "$pkg/Package.swift"
+          cat >> "$pkg/Package.swift" <<'SWIFT'
+          let package = Package(name: "LottiePlayer", platforms: [.macOS(.v10_13)], dependencies: [.package(path: "../BoundedInflate")], targets: frameStorage + [
+              .target(name: "LottiePlayer", dependencies: ["LottieFrameStorage"]),
+              .testTarget(name: "LottiePlayerTests", dependencies: ["LottiePlayer", "LottieFrameStorage", .product(name: "ContentDigest", package: "BoundedInflate")]),
+          ])
+          SWIFT
+          sed '/    func testMirroredRows/,$d' "$PKG/Tests/LottiePlayerTests/LottieFrameBytesTests.swift" > "$pkg/Tests/LottiePlayerTests/LottieFrameBytesTests.swift"
+          echo '}' >> "$pkg/Tests/LottiePlayerTests/LottieFrameBytesTests.swift"
+          cat > "$pkg/Tests/LottiePlayerTests/CacheCodecTests.swift" <<'SWIFT'
+          import XCTest
+          import LottieFrameStorage
+          @testable import LottiePlayer
+
+          final class CacheCodecTests: XCTestCase {
+              func testReadThroughCodec() throws {
+                  var reuse = LottieFrameReuse(enabled: true)
+                  let size = 16384
+                  var state: UInt32 = 12345
+                  let image = [UInt8](repeating: 81, count: size)
+                  let noise: [UInt8] = (0 ..< size).map { _ in
+                      state = state &* 1664525 &+ 1013904223
+                      return UInt8(truncatingIfNeeded: state >> 24)
+                  }
+                  let pool = LottieFrameBufferPool.shared
+                  var destination = try XCTUnwrap(pool.take(size))
+                  var scratch = try XCTUnwrap(pool.take(LottieFrameCodec.encodeScratchSize))
+                  let encoded = try XCTUnwrap(LottieFrameCodec.encode(image, frameSize: size, into: &destination, scratch: &scratch))
+                  XCTAssertLessThan(encoded.count, size)
+                  let raw = try XCTUnwrap(LottieFrameCodec.encode(noise, frameSize: size, into: &destination, scratch: &scratch))
+                  XCTAssertEqual(raw.count, size)
+                  var calls = 0
+                  var readBuffer = [UInt8](repeating: 0, count: size)
+                  func read(_ frame: Int, _ data: Data) -> LottieCachedFrame? {
+                      readBuffer.replaceSubrange(0 ..< data.count, with: data)
+                      return reuse.read(frame: frame, previousFrame: frame - 1, compressed: (readBuffer, data.count)) { bytes, count in
+                          calls += 1
+                          guard var pixels = pool.take(size), var scratch = pool.take(LottieFrameCodec.decodeScratchSize) else { return nil }
+                          let ok = LottieFrameCodec.decode(bytes, count: count, frameSize: size, into: &pixels, scratch: &scratch)
+                          pool.give(scratch, size: LottieFrameCodec.decodeScratchSize)
+                          return ok ? pixels : nil
+                      }
+                  }
+                  XCTAssertEqual(read(1, encoded), .decoded(image))
+                  readBuffer[size - 1] = 110
+                  XCTAssertEqual(read(2, encoded), .sameAsPrevious)
+                  XCTAssertEqual(read(3, raw), .decoded(noise))
+                  XCTAssertEqual(read(4, raw), .sameAsPrevious)
+                  XCTAssertNil(read(5, Data()))
+                  XCTAssertEqual(read(6, raw), .decoded(noise))
+                  XCTAssertEqual(read(7, encoded), .decoded(image))
+                  XCTAssertEqual(calls, 5)
+              }
+          }
+          SWIFT
+          swift test --package-path "$pkg" --jobs 3 -c debug
+          swift test --package-path "$pkg" --jobs 3 -c release
