@@ -1,0 +1,189 @@
+name: Check gallery recognition
+on:
+  push:
+    branches: [checks/gallery-recognition]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Zhelobov/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 22
+    env:
+      PKG: packages/GalleryUI
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/GalleryUI
+            packages/PlatformMac
+            packages/PlatformServices
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Parse all edited files and verify portable targets
+        shell: bash
+        run: |
+          uname -sm
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            if [[ -d /Applications/Xcode_26.2.app ]]; then
+              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+            fi
+          fi
+          swift --version
+          for file in packages/GalleryUI/Sources/GalleryUI/GalleryRecognition.swift packages/GalleryUI/Package.swift packages/GalleryUI/Sources/GalleryRecognitionModel/RecognitionOverlay.swift packages/GalleryUI/Tests/GalleryRecognitionModelTests/RecognitionOverlayTests.swift packages/PlatformServices/Sources/PlatformServices/PlatformPasteboard.swift packages/PlatformServices/Tests/PlatformServicesTests/PlatformRegistryTests.swift packages/PlatformMac/Sources/PlatformMac/MacPasteboard.swift packages/PlatformMac/Tests/PlatformMacTests/MacPlatformTests.swift; do swiftc -frontend -parse "$file"; done
+          swift package --package-path "$PKG" dump-package > manifest.json
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cp -R "$PKG" "packages/PortableTests"
+            PKG="packages/PortableTests"
+            sed -i '' 's/#if os(macOS)/#if os(Linux)/' "$PKG/Package.swift"
+          fi
+          for config in debug release; do
+            swift test --package-path "$PKG" -c "$config" -j 4
+          done
+      - name: Check platform services
+        shell: bash
+        run: |
+          swift test --package-path packages/PlatformServices --filter PlatformRegistryTests -j 4 > registry.log 2>&1 || { grep -E 'error:|failed' registry.log | cut -c1-220 | tail -28; tail -12 registry.log; exit 1; }
+          tail -14 registry.log
+      - name: Compare request ranges, text and block positions
+        if: always() && runner.os != 'Windows'
+        run: |
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import Foundation
+
+          let tokens = ["apple", "é", "e\u{301}", "😀", "北", "🇮🇹", "Рус", "ع", "𝄞", "12", "٣", "", "a b", "🌿\u{200D}🌿"]
+          var count = 0
+          for seed in 0..<12000 {
+              let n = 1 + seed % 16
+              let blocks = (0..<n).map { tokens[(seed * 3 + $0 * 5) % tokens.count] }
+              let parts = (0..<(n - seed % n)).map { tokens[(seed * 7 + $0 * 9) % tokens.count] }
+              func original(_ blocks: [String]) -> (String, [Range<Int>]) {
+                  var length = 0
+                  var current = ""
+                  let ranges = blocks.map { part -> Range<Int> in
+                      let range = length ..< length + (part as NSString).length
+                      length = range.upperBound
+                      current += part
+                      return range
+                  }
+                  return (current, ranges)
+              }
+              let request = RecognitionOverlay.request(blocks)
+              let control = original(blocks)
+              precondition(Array(request.text.utf8) == Array(control.0.utf8) && request.ranges == control.1)
+              let (result, ranges) = original(parts)
+              var kept = Array(blocks.indices), removed = [Int](), translated = [String]()
+              for (i, range) in ranges.enumerated() {
+                  let value = (result as NSString).substring(with: NSMakeRange(range.lowerBound, range.upperBound - range.lowerBound))
+                  if blocks[i] != value, !blocks[i].trimmingCharacters(in: .decimalDigits).isEmpty {
+                      translated.append(value)
+                  } else {
+                      removed.append(i)
+                  }
+              }
+              for i in removed.reversed() { kept.remove(at: i) }
+              let outcome = RecognitionOverlay.translations(of: blocks, result: result, ranges: ranges)
+              if result.isEmpty || ranges.isEmpty {
+                  precondition(outcome == nil)
+              } else {
+                  let indices = outcome!.map(\.index) + Array(blocks.indices.dropFirst(ranges.count))
+                  precondition(outcome!.map(\.text) == translated && indices == kept)
+              }
+              count += 1
+          }
+          print("Translation cases", count)
+          SWIFT
+          swiftc -package-name GalleryUI -O "$PKG/Sources/GalleryRecognitionModel/RecognitionOverlay.swift" "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/compare"
+          "$RUNNER_TEMP/compare"
+      - name: Verify native pasteboard and point tests
+        if: always() && runner.os == 'macOS'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          base = Path('packages/PlatformMac')
+          pkg = Path('packages/CopyTests')
+          mac = pkg/'Sources/PlatformMac'
+          tests = pkg/'Tests/CopyTests'
+          mac.mkdir(parents=True,exist_ok=True)
+          tests.mkdir(parents=True,exist_ok=True)
+          (pkg/'Package.swift').write_text("""// swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "CopyTests", platforms: [.macOS(.v10_13)],
+              dependencies: [.package(path: "../PlatformServices")],
+              targets: [
+                  .target(name: "PlatformMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
+                  .target(name: "GalleryRecognitionModel"),
+                  .testTarget(name: "CopyTests", dependencies: ["PlatformMac", "GalleryRecognitionModel", .product(name: "PlatformServices", package: "PlatformServices")])
+              ])
+          """)
+          for path in ['MacImage.swift','MacPasteboard.swift']:
+              shutil.copyfile(base/'Sources/PlatformMac'/path,mac/path)
+          shutil.copytree('packages/GalleryUI/Sources/GalleryRecognitionModel',pkg/'Sources/GalleryRecognitionModel')
+          source=(base/'Tests/PlatformMacTests/MacPlatformTests.swift').read_text()
+          def test(name):
+              start=source.index('    func '+name)
+              return source[start:source.index('\n    }',start)+6]
+          out="""import AppKit
+          import XCTest
+          import PlatformServices
+          import GalleryRecognitionModel
+          @testable import PlatformMac
+
+          final class CopyTests: XCTestCase {
+          """
+          for name in ['testCopyImageWritesPNGAndTIFFWithoutClearingOnConversionFailure','testImagesRoundTripTransparencyScaleAndDimensions','testPasteboardRoundTripsTextDataTypesAndOrderedFiles']:
+              out+=test(name)+'\n'
+          out+="""
+              func testPointsAgainstAppKit() {
+                  var count = 0
+                  for x in [CGFloat(-3), 0, 7] {
+                      for y in [CGFloat(-5), 0, 0.25] {
+                          for w in [CGFloat(0), 0.125, 15, 127.5] {
+                              let bounds = CGRect(x: x, y: y, width: w, height: 50)
+                              let xs = [x.nextDown, x, x.nextUp, bounds.midX, bounds.maxX.nextDown, bounds.maxX, bounds.maxX.nextUp]
+                              let ys = [y.nextDown, y, y.nextUp, bounds.midY, bounds.maxY.nextDown, bounds.maxY, bounds.maxY.nextUp]
+                              for px in xs {
+                                  for py in ys {
+                                      for flipped in [true, false] {
+                                          let point = CGPoint(x: px, y: py)
+                                          let size = bounds.size
+                                          let original: CGPoint? = size.width > 0 && size.height > 0 && NSPointInRect(point, bounds)
+                                              ? CGPoint(x: point.x / size.width, y: (flipped ? size.height - point.y : point.y) / size.height) : nil
+                                          let value = RecognitionOverlay.normalizedPoint(point, in: bounds, flipped: flipped)
+                                          XCTAssertEqual(original, value)
+                                          count += 1
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  XCTAssertEqual(count, 3528)
+                  print("Point checks against NSPointInRect", count)
+              }
+          }
+          """
+          (tests/'CopyTests.swift').write_text(out)
+          PY
+          for config in debug release; do
+            swift test -j 4 -c "$config" --package-path packages/CopyTests > "native-$config.log" 2>&1 || { grep -m15 -E 'error:|failed' "native-$config.log" | cut -c1-240; tail -15 "native-$config.log"; exit 1; }
+            tail -22 "native-$config.log"
+          done
+      - name: Confirm the tests detect incorrect ranges and inverted points
+        if: runner.os == 'Linux'
+        run: |
+          sed -i 's/block.utf16.count/block.count/;s/let y = flipped/let y = !flipped/' "$PKG/Sources/GalleryRecognitionModel/RecognitionOverlay.swift"
+          if swift test --package-path "$PKG" --filter RecognitionOverlayTests > control.log 2>&1; then exit 1; fi
+          grep -E 'testPointUsesTheImageCoordinateSystem.*failed' control.log
+          grep -E 'testRangesCountUTF16WithoutInterveningSeparators.*failed' control.log
